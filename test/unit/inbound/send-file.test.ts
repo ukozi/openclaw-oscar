@@ -575,28 +575,117 @@ describe('Send File intake', () => {
     expect(s.saved()).toHaveLength(1);
   });
 
-  it('declines a second offer from the same person with the busy refusal', async () => {
+  it("accepts an owner's second, third and fourth offer while the first runs", async () => {
     const s = setup();
-    const first = await s.offer('Alice');
-    const second = await s.offer('Alice', { id: 'alice-2' });
-    expect(s.calls).toEqual([`accept ${first}`, `decline ${second}`]);
-    expect(s.refused).toEqual([{ to: 'alice', why: 'busy' }]);
-    expect(s.slots.active()).toBe(1);
-    await s.transfer(second, 'alice', { state: 'declined', by: 'self' });
-    expect(s.slots.active()).toBe(1);
-    await s.transfer(first, 'alice');
-    const third = await s.offer('Alice', { id: 'alice-3' });
-    expect(s.calls.at(-1)).toBe(`accept ${third}`);
+    const ids: string[] = [];
+    for (let n = 1; n <= 4; n += 1) ids.push(await s.offer('Alice', { id: `alice-${n}` }));
+    expect(s.calls).toEqual(ids.map((id) => `accept ${id}`));
+    expect(s.refused).toEqual([]);
+    expect(s.slots.active()).toBe(4);
+    expect(s.clock.pending()).toBe(8);
   });
 
-  it('declines a fifth transfer with the busy-others refusal', async () => {
-    const s = setup({ allowFrom: ['bob', 'carol', 'dave', 'erin'] });
-    for (const name of ['Alice', 'Bob', 'Carol', 'Dave']) await s.offer(name);
+  it("accepts an owner's offers until every transfer the bot runs is theirs", async () => {
+    const s = setup();
+    for (let n = 1; n <= FILES_LIMITS.active; n += 1) await s.offer('Alice', { id: `alice-${n}` });
+    expect(s.calls).toHaveLength(FILES_LIMITS.active);
+    expect(s.calls.every((call) => call.startsWith('accept '))).toBe(true);
+    const over = await s.offer('Alice', { id: 'alice-17' });
+    expect(s.calls.at(-1)).toBe(`decline ${over}`);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'busy' }]);
+    expect(s.slots.active()).toBe(16);
+  });
+
+  it("declines an approved person's fifth offer with the busy refusal, and not the fourth", async () => {
+    const s = setup();
+    const ids: string[] = [];
+    for (let n = 1; n <= FILES_LIMITS.perPerson; n += 1) ids.push(await s.offer('Bob', { id: `bob-${n}` }));
+    expect(s.calls).toEqual(ids.map((id) => `accept ${id}`));
+    expect(s.refused).toEqual([]);
+    const fifth = await s.offer('Bob', { id: 'bob-5' });
+    expect(s.calls.at(-1)).toBe(`decline ${fifth}`);
+    expect(s.refused).toEqual([{ to: 'bob', why: 'busy' }]);
     expect(s.slots.active()).toBe(4);
-    const id = await s.offer('Erin');
+    expect(s.sinks.has(fifth)).toBe(false);
+    await s.transfer(fifth, 'bob', { state: 'declined', by: 'self' });
+    expect(s.slots.active()).toBe(4);
+    await s.transfer('bob-2', 'bob');
+    expect(s.slots.active()).toBe(3);
+    const sixth = await s.offer('Bob', { id: 'bob-6' });
+    expect(s.calls.at(-1)).toBe(`accept ${sixth}`);
+    const seventh = await s.offer('Bob', { id: 'bob-7' });
+    expect(s.calls.at(-1)).toBe(`decline ${seventh}`);
+    expect(s.slots.active()).toBe(4);
+  });
+
+  it('gives back one slot for each transfer that ends, however it ends', async () => {
+    const s = setup();
+    for (let n = 1; n <= 4; n += 1) await s.offer('Bob', { id: `bob-${n}` });
+    await s.transfer('bob-1', 'bob');
+    expect(s.slots.active()).toBe(3);
+    await s.transfer('bob-1', 'bob');
+    await s.transfer('bob-1', 'bob', { state: 'cancelled', by: 'self' });
+    expect(s.slots.active()).toBe(3);
+    await s.transfer('bob-2', 'bob', { state: 'cancelled', by: 'peer' });
+    expect(s.slots.active()).toBe(2);
+    await s.transfer('bob-3', 'bob', { state: 'failed', failure: 'peer-closed' });
+    expect(s.slots.active()).toBe(1);
+    s.clock.advance(FILES_LIMITS.stallMs);
+    await flush();
+    expect(s.calls.at(-1)).toBe('cancel bob-4');
+    expect(s.slots.active()).toBe(0);
+    await s.transfer('bob-4', 'bob', { state: 'cancelled', by: 'self' });
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
+    for (let n = 5; n <= 8; n += 1) {
+      const id = await s.offer('Bob', { id: `bob-${n}` });
+      expect(s.calls.at(-1)).toBe(`accept ${id}`);
+    }
+    const over = await s.offer('Bob', { id: 'bob-9' });
+    expect(s.calls.at(-1)).toBe(`decline ${over}`);
+    expect(s.slots.active()).toBe(4);
+  });
+
+  it('gives back the slots a person holds on stop', async () => {
+    const s = setup();
+    for (let n = 1; n <= 3; n += 1) await s.offer('Bob', { id: `bob-${n}` });
+    await s.offer('Alice');
+    expect(s.slots.active()).toBe(4);
+    s.intake.stop();
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('declines a seventeenth transfer with the busy-others refusal', async () => {
+    const s = setup({ allowFrom: ['bob', 'carol', 'dave', 'erin', 'frank'] });
+    for (const name of ['Bob', 'Carol', 'Dave', 'Erin']) {
+      for (let n = 1; n <= FILES_LIMITS.perPerson; n += 1) await s.offer(name, { id: `${name}-${n}` });
+    }
+    expect(s.slots.active()).toBe(16);
+    expect(s.refused).toEqual([]);
+    const id = await s.offer('Frank');
     expect(s.calls.at(-1)).toBe(`decline ${id}`);
-    expect(s.refused).toEqual([{ to: 'erin', why: 'busy-others' }]);
-    expect(s.slots.active()).toBe(4);
+    const owner = await s.offer('Alice');
+    expect(s.calls.at(-1)).toBe(`decline ${owner}`);
+    expect(s.refused).toEqual([{ to: 'frank', why: 'busy-others' }, { to: 'alice', why: 'busy-others' }]);
+    expect(s.slots.active()).toBe(16);
+    await s.transfer('Carol-3', 'carol');
+    const next = await s.offer('Alice', { id: 'alice-2' });
+    expect(s.calls.at(-1)).toBe(`accept ${next}`);
+  });
+
+  it('counts every running transfer of one person against the room on the disk', async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 2047 } });
+    s.state.free = 4 * GB;
+    await s.offer('Alice', { id: 'alice-1', totalBytes: GB });
+    await s.offer('Alice', { id: 'alice-2', totalBytes: GB });
+    const third = await s.offer('Alice', { id: 'alice-3', totalBytes: GB + 1 });
+    expect(s.calls.at(-1)).toBe(`decline ${third}`);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'no-space' }]);
+    expect(s.warned.at(-1)?.data).toMatchObject({ offered: GB + 1, running: 2 * GB });
+    expect(s.slots.active()).toBe(2);
+    const fits = await s.offer('Alice', { id: 'alice-4', totalBytes: GB });
+    expect(s.calls.at(-1)).toBe(`accept ${fits}`);
   });
 
   it('declines an offer when the disk has no room for it beside the transfers that run', async () => {
@@ -794,6 +883,24 @@ describe('Send File intake', () => {
     expect(s.delivered).toEqual([]);
     expect(s.refused).toEqual([]);
     expect(s.removed).toEqual([]);
+  });
+
+  it('frees only its own slot when the accept fails while other transfers of the person run', async () => {
+    const s = setup();
+    await s.offer('Bob', { id: 'bob-1' });
+    await s.offer('Bob', { id: 'bob-2' });
+    s.fail.accept = new Error('not-online');
+    await s.offer('Bob', { id: 'bob-3' });
+    expect(s.slots.active()).toBe(2);
+    expect(s.clock.pending()).toBe(4);
+    s.fail.accept = undefined;
+    for (const id of ['bob-4', 'bob-5']) {
+      await s.offer('Bob', { id });
+      expect(s.calls.at(-1)).toBe(`accept ${id}`);
+    }
+    const over = await s.offer('Bob', { id: 'bob-6' });
+    expect(s.calls.at(-1)).toBe(`decline ${over}`);
+    expect(s.refused).toEqual([{ to: 'bob', why: 'busy' }]);
   });
 
   it('frees the slot of an offer that ended while the sender was checked', async () => {

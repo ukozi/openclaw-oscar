@@ -6,7 +6,7 @@ import type { Logger } from '../oscar/index.js';
 import { roleOf } from '../policy.js';
 
 export const FILES_LIMITS = {
-  perOffer: 3, perSend: 3, active: 4, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, minBytesPerSecond: 262_144, spareBytes: 1024 ** 3, refusalCooldownMs: 60_000, textChars: 8000,
+  perOffer: 3, perSend: 3, active: 16, perPerson: 4, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, minBytesPerSecond: 262_144, spareBytes: 1024 ** 3, refusalCooldownMs: 60_000, textChars: 8000,
 };
 
 // An offer has the time its total needs at the slowest rate, and never less than transferMs.
@@ -56,22 +56,31 @@ export function offerRule(p: {
 }
 
 export class Slots {
-  private readonly held = new Set<string>();
+  private readonly held = new Map<string, number>();
+  private total = 0;
 
-  take(peer: string, kind: TransferKind): 'ok' | 'busy' | 'busy-others' {
+  // most: the slots one person may hold for this kind.
+  take(peer: string, kind: TransferKind, most = 1): 'ok' | 'busy' | 'busy-others' {
     const key = slotKey(peer, kind);
-    if (this.held.has(key)) return 'busy';
-    if (this.held.size >= FILES_LIMITS.active) return 'busy-others';
-    this.held.add(key);
+    const mine = this.held.get(key) ?? 0;
+    if (mine >= most) return 'busy';
+    if (this.total >= FILES_LIMITS.active) return 'busy-others';
+    this.held.set(key, mine + 1);
+    this.total += 1;
     return 'ok';
   }
 
   release(peer: string, kind: TransferKind): void {
-    this.held.delete(slotKey(peer, kind));
+    const key = slotKey(peer, kind);
+    const mine = this.held.get(key) ?? 0;
+    if (mine === 0) return;
+    if (mine === 1) this.held.delete(key);
+    else this.held.set(key, mine - 1);
+    this.total -= 1;
   }
 
   active(): number {
-    return this.held.size;
+    return this.total;
   }
 }
 

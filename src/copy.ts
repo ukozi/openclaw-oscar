@@ -32,7 +32,7 @@ const FILE_REFUSALS: Record<Refusal, (maxMb: number) => string> = {
   'too-large': (maxMb) => `That file is too large for me. I can take files up to ${maxMb} MB.`,
   'wrong-type': () => "I can't take that kind of file. I can take pictures, PDFs and text files.",
   'too-many': () => 'I can take up to 3 files at a time, and no folders.',
-  busy: () => "I'm still receiving your last file. Send the next one when it's done.",
+  busy: () => "I'm still receiving your files. Send the next one when one of them is done.",
   'busy-others': () => "I'm busy receiving other files. Send it again in a minute.",
   damaged: () => "That file didn't arrive in one piece. Please send it again.",
   'no-space': () => "I don't have room for that file right now.",

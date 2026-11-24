@@ -65,19 +65,63 @@ describe('deadlineMs', () => {
 });
 
 describe('Slots', () => {
-  it('gives one transfer per person and four in total', () => {
+  it('gives one transfer per person and sixteen in total', () => {
     const slots = new Slots();
+    expect(FILES_LIMITS.active).toBe(16);
     expect(slots.take('alice', 'send-file')).toBe('ok');
     expect(slots.take('Alice', 'send-file')).toBe('busy');
-    expect(slots.take('bob', 'send-file')).toBe('ok');
-    expect(slots.take('carol', 'send-file')).toBe('ok');
-    expect(slots.take('dave', 'send-file')).toBe('ok');
+    for (let n = 1; n < FILES_LIMITS.active; n += 1) expect(slots.take(`p${n}`, 'send-file')).toBe('ok');
     expect(slots.active()).toBe(FILES_LIMITS.active);
     expect(slots.take('erin', 'send-file')).toBe('busy-others');
     expect(slots.take('alice', 'send-file')).toBe('busy');
     slots.release('ALICE', 'send-file');
-    expect(slots.active()).toBe(3);
+    expect(slots.active()).toBe(15);
     expect(slots.take('erin', 'send-file')).toBe('ok');
+  });
+
+  it('gives a person as many slots as the caller allows, and then says busy', () => {
+    const slots = new Slots();
+    expect(FILES_LIMITS.perPerson).toBe(4);
+    for (let n = 0; n < FILES_LIMITS.perPerson; n += 1) expect(slots.take('Bob', 'send-file', FILES_LIMITS.perPerson)).toBe('ok');
+    expect(slots.take('bob', 'send-file', FILES_LIMITS.perPerson)).toBe('busy');
+    expect(slots.take('b ob', 'send-file')).toBe('busy');
+    expect(slots.active()).toBe(4);
+    expect(slots.take('bob', 'send-file', 5)).toBe('ok');
+    expect(slots.take('carol', 'send-file', FILES_LIMITS.perPerson)).toBe('ok');
+    expect(slots.active()).toBe(6);
+  });
+
+  it('frees one slot for each release and never goes below zero', () => {
+    const slots = new Slots();
+    for (let n = 0; n < 3; n += 1) slots.take('bob', 'send-file', 3);
+    slots.take('carol', 'send-file');
+    expect(slots.take('bob', 'send-file', 3)).toBe('busy');
+    slots.release('Bob', 'send-file');
+    expect(slots.active()).toBe(3);
+    expect(slots.take('bob', 'send-file', 3)).toBe('ok');
+    expect(slots.take('bob', 'send-file', 3)).toBe('busy');
+    for (let n = 0; n < 5; n += 1) slots.release('bob', 'send-file');
+    expect(slots.active()).toBe(1);
+    slots.release('dave', 'send-file');
+    expect(slots.active()).toBe(1);
+    for (let n = 0; n < 3; n += 1) expect(slots.take('bob', 'send-file', 3)).toBe('ok');
+    expect(slots.take('bob', 'send-file', 3)).toBe('busy');
+  });
+
+  it('stops at sixteen in total when one person may hold them all', () => {
+    const slots = new Slots();
+    for (let n = 0; n < 10; n += 1) expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('ok');
+    for (let n = 0; n < 6; n += 1) expect(slots.take(`p${n}`, 'send-file', FILES_LIMITS.perPerson)).toBe('ok');
+    expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('busy-others');
+    expect(slots.take('p0', 'send-file', FILES_LIMITS.perPerson)).toBe('busy-others');
+    expect(slots.active()).toBe(16);
+    slots.release('p0', 'send-file');
+    for (let n = 0; n < 6; n += 1) slots.release('alice', 'send-file');
+    for (let n = 0; n < 7; n += 1) expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('ok');
+    expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('busy-others');
+    for (let n = 1; n < 6; n += 1) slots.release(`p${n}`, 'send-file');
+    for (let n = 0; n < 5; n += 1) expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('ok');
+    expect(slots.take('alice', 'send-file', FILES_LIMITS.active)).toBe('busy');
   });
 
   it('counts a Direct IM session and a transfer of one person apart', () => {
@@ -91,13 +135,14 @@ describe('Slots', () => {
     expect(slots.active()).toBe(1);
   });
 
-  it('counts a file the bot sends apart from one it takes, within the same four', () => {
+  it('counts a file the bot sends apart from one it takes, within the same sixteen', () => {
     const slots = new Slots();
     expect(slots.take('alice', 'send-file')).toBe('ok');
     expect(slots.take('alice', 'send-file-out')).toBe('ok');
     expect(slots.take('Alice', 'send-file-out')).toBe('busy');
     expect(slots.take('bob', 'send-file-out')).toBe('ok');
     expect(slots.take('carol', 'direct-im')).toBe('ok');
+    for (let n = 4; n < FILES_LIMITS.active; n += 1) expect(slots.take(`p${n}`, 'send-file', FILES_LIMITS.perPerson)).toBe('ok');
     expect(slots.take('dave', 'send-file-out')).toBe('busy-others');
     slots.release('alice', 'send-file-out');
     expect(slots.take('dave', 'send-file-out')).toBe('ok');

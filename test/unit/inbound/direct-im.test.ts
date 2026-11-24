@@ -13,6 +13,8 @@ const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 
 const GIF = Uint8Array.from([...'GIF89a'].map((c) => c.charCodeAt(0)).concat([1, 0, 1, 0]));
 const TEXT = Uint8Array.from([...'just words'].map((c) => c.charCodeAt(0)));
 const MB = 1024 * 1024;
+// As many people as the bot runs transfers.
+const PEOPLE = ['Alice', ...Array.from({ length: FILES_LIMITS.active - 1 }, (_, n) => `P${n + 1}`)];
 
 type Handler = (payload: unknown) => void;
 
@@ -222,14 +224,23 @@ describe('Direct IM intake', () => {
     expect(s.slots.active()).toBe(0);
   });
 
-  it('declines a fifth session and tells the sender that others are sending', async () => {
-    const s = setup({ allowFrom: ['bob', 'carol', 'dave', 'erin'] });
-    for (const name of ['Alice', 'Bob', 'Carol', 'Dave']) await s.offer(name);
-    expect(s.slots.active()).toBe(4);
+  it('declines a seventeenth session and tells the sender that others are sending', async () => {
+    const s = setup({ allowFrom: [...PEOPLE, 'erin'] });
+    for (const name of PEOPLE) await s.offer(name);
+    expect(s.slots.active()).toBe(16);
     const id = await s.offer('Erin');
     expect(s.calls.at(-1)).toBe(`decline ${id}`);
     expect(s.refused).toEqual([{ to: 'erin', why: 'busy-others' }]);
-    expect(s.slots.active()).toBe(4);
+    expect(s.slots.active()).toBe(16);
+  });
+
+  it('declines a second session of one person while the first is open, with no line', async () => {
+    const s = setup();
+    const first = await s.offer('Alice');
+    const second = await s.offer('Alice', 'alice-2');
+    expect(s.calls).toEqual([`accept ${first}`, `decline ${second}`]);
+    expect(s.refused).toEqual([]);
+    expect(s.slots.active()).toBe(1);
   });
 
   it('frees the slot when the accept fails', async () => {
@@ -725,12 +736,12 @@ describe('Direct IM intake, sending', () => {
   });
 
   it('reports failed when no slot is free', async () => {
-    const s = setup({ allowFrom: ['bob', 'carol', 'dave', 'erin'] });
-    for (const name of ['Alice', 'Bob', 'Carol', 'Dave']) await s.offer(name);
+    const s = setup({ allowFrom: [...PEOPLE, 'erin'] });
+    for (const name of PEOPLE) await s.offer(name);
     await s.give('erin', 'a.gif');
     expect(s.ends).toEqual(['failed']);
     expect(s.calls.some((c) => c.startsWith('open'))).toBe(false);
-    expect(s.slots.active()).toBe(4);
+    expect(s.slots.active()).toBe(16);
     expect(s.refused).toEqual([]);
   });
 

@@ -85,6 +85,10 @@ describe('copy', () => {
     expect(copy.fileRefused('no-space', 25)).toBe(copy.fileRefused('no-space', 10));
   });
 
+  it('says busy in words that are true for one transfer and for several', () => {
+    expect(copy.fileRefused('busy', 10)).toBe("I'm still receiving your files. Send the next one when one of them is done.");
+  });
+
   it('has a message for every refusal', () => {
     const texts = REFUSALS.map((why) => copy.fileRefused(why, 10));
     for (const text of texts) expect(text.trim().length).toBeGreaterThan(0);

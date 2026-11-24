@@ -9,6 +9,7 @@ import { flush, manualTimers } from '../rooms-fixtures.js';
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const NOTES = text('# Notes\n\nBring the cake.\n');
 const file = (name: string, bytes: Uint8Array = NOTES): OutFile => ({ name, bytes });
+const others = (count: number): string[] => Array.from({ length: count }, (_, n) => `p${n + 1}`);
 
 type Handler = (payload: unknown) => void;
 type Call = { id: string; to: string; files: OutgoingFile[] };
@@ -211,15 +212,15 @@ describe('Send File sender', () => {
 
   it('waits for a slot and starts when one is free', async () => {
     const s = setup();
-    for (const name of ['p1', 'p2', 'p3']) s.slots.take(name, 'send-file');
+    for (const name of others(FILES_LIMITS.active - 1)) s.slots.take(name, 'send-file');
     await s.offer('alice', [file('a.txt')]);
-    expect(s.slots.active()).toBe(4);
+    expect(s.slots.active()).toBe(16);
     await s.offer('bob', [file('b.txt')]);
     expect(s.sent.map((c) => c.to)).toEqual(['alice']);
     expect(s.ends).toEqual({});
     await s.transfer('alice:1', 'done');
     expect(s.sent.map((c) => c.to)).toEqual(['alice', 'bob']);
-    expect(s.slots.active()).toBe(4);
+    expect(s.slots.active()).toBe(16);
     await s.transfer('bob:2', 'done');
     expect(s.ends).toEqual({ alice: ['done'], bob: ['done'] });
     expect(s.clock.pending()).toBe(0);
@@ -227,14 +228,14 @@ describe('Send File sender', () => {
 
   it('gives up on an offer that waits too long for a slot', async () => {
     const s = setup();
-    for (const name of ['p1', 'p2', 'p3', 'p4']) s.slots.take(name, 'direct-im');
+    for (const name of others(FILES_LIMITS.active)) s.slots.take(name, 'direct-im');
     await s.offer('alice', [file('a.txt')]);
     expect(s.sent).toEqual([]);
     s.clock.advance(FILES_LIMITS.transferMs - 1);
     expect(s.ends).toEqual({});
     s.clock.advance(1);
     expect(s.ends).toEqual({ alice: ['failed'] });
-    expect(s.slots.active()).toBe(4);
+    expect(s.slots.active()).toBe(16);
     expect(s.clock.pending()).toBe(0);
     expect(s.cancelled).toEqual([]);
     // The person's count is free again.
@@ -349,7 +350,7 @@ describe('Send File sender', () => {
 
   it('stops with nothing left running', async () => {
     const s = setup();
-    for (const name of ['p1', 'p2']) s.slots.take(name, 'send-file');
+    for (const name of others(FILES_LIMITS.active - 2)) s.slots.take(name, 'send-file');
     await s.offer('alice', [file('a.txt')], 'moving');
     await s.transfer('alice:1', 'transferring');
     await s.offer('alice', [file('b.txt')], 'behind');
@@ -359,7 +360,7 @@ describe('Send File sender', () => {
     s.sender.stop();
     await s.sender.idle();
     expect(s.cancelled.sort()).toEqual(['alice:1', 'bob:2']);
-    expect(s.slots.active()).toBe(2);
+    expect(s.slots.active()).toBe(14);
     expect(s.clock.pending()).toBe(0);
     expect(s.listeners()).toBe(0);
     expect(s.ends).toEqual({});

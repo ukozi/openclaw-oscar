@@ -280,7 +280,7 @@ export function createSendFileIntake(
         return;
       }
     }
-    const slot = deps.slots.take(from, 'send-file');
+    const slot = deps.slots.take(from, 'send-file', owner ? FILES_LIMITS.active : FILES_LIMITS.perPerson);
     if (slot !== 'ok') {
       await decline(ev.id);
       deps.refuse(from, slot);
