@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { copy } from '../src/copy.js';
 import type { Refusal } from '../src/inbound/media-gate.js';
 
-const REFUSALS: Refusal[] = ['too-large', 'wrong-type', 'too-many', 'busy', 'busy-others', 'damaged'];
+const REFUSALS: Refusal[] = ['too-large', 'wrong-type', 'too-many', 'busy', 'busy-others', 'damaged', 'no-space'];
 
 const BANNED = [/\baim\b/i, /\baol\b/i, /oscar/i, /instant\s+messenger/i];
 const ALLOWED_PATH = /channels\.oscar\.[A-Za-z]+/g;
@@ -78,6 +78,11 @@ describe('copy', () => {
     expect(copy.fileRefused('too-large', 10)).toContain('10 MB');
     expect(copy.fileRefused('too-large', 25)).toContain('25 MB');
     expect(copy.fileRefused('too-large', 25)).not.toContain('10 MB');
+  });
+
+  it('names no size when the disk has no room', () => {
+    expect(copy.fileRefused('no-space', 10)).toBe("I don't have room for that file right now.");
+    expect(copy.fileRefused('no-space', 25)).toBe(copy.fileRefused('no-space', 10));
   });
 
   it('has a message for every refusal', () => {

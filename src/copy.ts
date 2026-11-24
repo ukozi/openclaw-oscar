@@ -35,6 +35,7 @@ const FILE_REFUSALS: Record<Refusal, (maxMb: number) => string> = {
   busy: () => "I'm still receiving your last file. Send the next one when it's done.",
   'busy-others': () => "I'm busy receiving other files. Send it again in a minute.",
   damaged: () => "That file didn't arrive in one piece. Please send it again.",
+  'no-space': () => "I don't have room for that file right now.",
 };
 
 // The lines said when a file is not sent.

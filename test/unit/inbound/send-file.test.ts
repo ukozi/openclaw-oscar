@@ -15,6 +15,7 @@ const TOOL = Uint8Array.of(0x4d, 0x5a, 0x90, 0x00);
 const SCRIPT = text('#!/bin/sh\necho hello\n');
 const LONG = text('The cake is in the kitchen, on the top shelf, behind the tea.\n');
 const MB = 1024 * 1024;
+const GB = 1024 * MB;
 
 type Handler = (payload: unknown) => void;
 type Sent = { name: string; bytes: Uint8Array };
@@ -61,6 +62,8 @@ function setup(sec: Record<string, unknown> = {}) {
   const removed: string[] = [];
   const armed: number[] = [];
   const warnings: string[] = [];
+  const infos: string[] = [];
+  const warned: { msg: string; data?: Record<string, unknown> }[] = [];
   let paths = 0;
   // Like the store: a file has a path only after finish, and none once it is cancelled.
   const open = (p: { contentType?: string; name: string; maxBytes: number }): InboundWriter => {
@@ -99,6 +102,8 @@ function setup(sec: Record<string, unknown> = {}) {
     finishGate: undefined as Promise<void> | undefined,
     writeGate: undefined as Promise<void> | undefined,
     admitGate: undefined as Promise<void> | undefined,
+    free: 1024 * GB as number | undefined,
+    freeGate: undefined as Promise<void> | undefined,
     detected: undefined as string | undefined,
   };
   const timers = {
@@ -113,7 +118,15 @@ function setup(sec: Record<string, unknown> = {}) {
     getCfg: () => state.cfg,
     now: clock.now,
     timers,
-    log: { debug() {}, info() {}, warn: (msg: string) => void warnings.push(msg), error() {} },
+    log: {
+      debug() {},
+      info: (msg: string) => void infos.push(msg),
+      warn: (msg: string, data?: Record<string, unknown>) => {
+        warnings.push(msg);
+        warned.push({ msg, ...(data ? { data } : {}) });
+      },
+      error() {},
+    },
     slots,
     admit: async () => {
       await state.admitGate;
@@ -123,6 +136,10 @@ function setup(sec: Record<string, unknown> = {}) {
     remove: async (path) => {
       if (state.removeError !== undefined) throw state.removeError;
       removed.push(path);
+    },
+    free: async () => {
+      await state.freeGate;
+      return state.free;
     },
     deliver: (ev) => void delivered.push(ev),
     refuse: (to, why, maxBytes) => void refused.push({ to, why, ...(maxBytes !== undefined ? { maxBytes } : {}) }),
@@ -171,7 +188,7 @@ function setup(sec: Record<string, unknown> = {}) {
     await transfer(id, from.toLowerCase());
     return id;
   };
-  return { session, emit, calls, sinks, fail, clock, slots, delivered, refused, strangers, opened, removed, armed, saved, warnings, state, intake, offer, feed, transfer, receive, sinkOf };
+  return { session, emit, calls, sinks, fail, clock, slots, delivered, refused, strangers, opened, removed, armed, saved, warnings, infos, warned, state, intake, offer, feed, transfer, receive, sinkOf };
 }
 
 describe('Send File intake', () => {
@@ -561,6 +578,85 @@ describe('Send File intake', () => {
     expect(s.calls.at(-1)).toBe(`decline ${id}`);
     expect(s.refused).toEqual([{ to: 'erin', why: 'busy-others' }]);
     expect(s.slots.active()).toBe(4);
+  });
+
+  it('declines an offer when the disk has no room for it beside the transfers that run', async () => {
+    const s = setup({ owners: ['alice', 'carol'], files: { sendFile: true, maxMb: 2047 } });
+    s.state.free = 3 * GB;
+    const first = await s.offer('Alice', { totalBytes: GB });
+    expect(s.calls).toEqual([`accept ${first}`]);
+    const second = await s.offer('Carol', { totalBytes: 1.5 * GB });
+    expect(s.calls.at(-1)).toBe(`decline ${second}`);
+    expect(s.refused).toEqual([{ to: 'carol', why: 'no-space' }]);
+    expect(s.slots.active()).toBe(1);
+    expect(s.sinks.has(second)).toBe(false);
+    expect(s.warned.at(-1)?.data).toMatchObject({ from: 'carol', free: 3 * GB, offered: 1.5 * GB, running: GB, spare: FILES_LIMITS.spareBytes });
+    await s.transfer(first, 'alice', { state: 'cancelled', by: 'peer' });
+    expect(s.clock.pending()).toBe(0);
+    const third = await s.offer('Carol', { id: 'carol-2', totalBytes: 1.5 * GB });
+    expect(s.calls.at(-1)).toBe(`accept ${third}`);
+  });
+
+  it('keeps a gigabyte of the disk free', async () => {
+    expect(FILES_LIMITS.spareBytes).toBe(GB);
+    const s = setup();
+    s.state.free = GB + 99;
+    const no = await s.offer('Alice', { totalBytes: 100 });
+    expect(s.calls).toEqual([`decline ${no}`]);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'no-space' }]);
+    s.state.free = GB + 100;
+    const fits = await s.offer('Alice', { id: 'alice-2', totalBytes: 100 });
+    expect(s.calls.at(-1)).toBe(`accept ${fits}`);
+  });
+
+  it('declines an offer of one byte when the disk is full, and takes no slot', async () => {
+    const s = setup();
+    s.state.free = 0;
+    const id = await s.offer('Bob', { totalBytes: 1 });
+    expect(s.calls).toEqual([`decline ${id}`]);
+    expect(s.refused).toEqual([{ to: 'bob', why: 'no-space' }]);
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
+    expect(s.armed).toEqual([]);
+  });
+
+  it('accepts an offer when the free space cannot be read, and says so in the log', async () => {
+    const s = setup();
+    s.state.free = undefined;
+    const id = await s.offer('Alice');
+    expect(s.calls).toEqual([`accept ${id}`]);
+    expect(s.refused).toEqual([]);
+    expect(s.infos).toHaveLength(1);
+    expect(s.slots.active()).toBe(1);
+  });
+
+  it('logs nothing about the disk when there is room', async () => {
+    const s = setup();
+    await s.offer('Alice');
+    expect(s.infos).toEqual([]);
+    expect(s.warnings).toEqual([]);
+  });
+
+  it('does not ask about the disk for an offer it declines anyway', async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 2 } });
+    s.state.free = 0;
+    await s.offer('Alice', { totalBytes: 2 * MB + 1 });
+    await s.offer('Alice', { id: 'alice-2', folder: true, count: 2 });
+    expect(s.refused.map((r) => r.why)).toEqual(['too-large', 'too-many']);
+  });
+
+  it('takes no slot for an offer whose disk check ends after stop', async () => {
+    const s = setup();
+    let release = (): void => {};
+    s.state.freeGate = new Promise<void>((done) => { release = done; });
+    s.emit('fileOffer', { id: 'a-1', from: 'alice', fromDisplay: 'Alice', count: 1, totalBytes: 100, name: 'a.txt', folder: false });
+    await flush();
+    s.intake.stop();
+    release();
+    await s.intake.idle();
+    expect(s.calls).toEqual([]);
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
   });
 
   it('tells the sender when the checksum failed', async () => {

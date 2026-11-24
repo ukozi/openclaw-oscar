@@ -4,13 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const media = vi.hoisted(() => ({ dir: undefined as string | undefined }));
+
 vi.mock('openclaw/plugin-sdk/media-store', async () => (await import('../../fake/openclaw.js')).mediaStore);
+vi.mock('openclaw/plugin-sdk/media-runtime', async () => {
+  const fake = await import('../../fake/openclaw.js');
+  return { ...fake.mediaRuntime, getMediaDir: () => media.dir ?? fake.FAKE_MEDIA_DIR };
+});
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>();
   return { ...real, rm: vi.fn(real.rm) };
 });
 
-import { openInbound, removeInbound, saveInbound } from '../../../src/inbound/media-store.js';
+import { freeInbound, openInbound, removeInbound, saveInbound } from '../../../src/inbound/media-store.js';
 import { sdk } from '../../fake/openclaw.js';
 
 const unhandled: unknown[] = [];
@@ -281,5 +287,23 @@ describe('removeInbound', () => {
     expect(existsSync(path)).toBe(false);
     await expect(removeInbound(path)).resolves.toBeUndefined();
     expect(existsSync(dir)).toBe(true);
+  });
+});
+
+describe('freeInbound', () => {
+  afterEach(() => {
+    if (media.dir !== undefined) rmSync(media.dir, { recursive: true, force: true });
+    media.dir = undefined;
+  });
+
+  it('gives nothing for a media folder that is not there', async () => {
+    await expect(freeInbound()).resolves.toBeUndefined();
+  });
+
+  it('gives the free bytes of the volume the media folder is on', async () => {
+    media.dir = mkdtempSync(join(tmpdir(), 'oscar-free-'));
+    const free = await freeInbound();
+    expect(Number.isSafeInteger(free)).toBe(true);
+    expect(free).toBeGreaterThan(0);
   });
 });

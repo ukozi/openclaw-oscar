@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises';
+import { rm, statfs } from 'node:fs/promises';
+import { getMediaDir } from 'openclaw/plugin-sdk/media-runtime';
 import { saveMediaBuffer, saveMediaStream } from 'openclaw/plugin-sdk/media-store';
 import { baseName } from './sniff.js';
 
@@ -104,4 +105,14 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
 
 export async function removeInbound(path: string): Promise<void> {
   await rm(path, { force: true });
+}
+
+// The free bytes of the volume the media folder is on. Undefined when they cannot be read.
+export async function freeInbound(): Promise<number | undefined> {
+  try {
+    const stats = await statfs(getMediaDir());
+    return stats.bavail * stats.bsize;
+  } catch {
+    return undefined;
+  }
 }

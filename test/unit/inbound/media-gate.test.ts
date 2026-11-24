@@ -143,6 +143,14 @@ describe('createRefusals', () => {
     expect(h.sent).toEqual([{ to: 'alice', text: copy.fileRefused('too-large', 40) }]);
   });
 
+  it('says there is no room, with no size in the line', async () => {
+    const h = harness();
+    h.refuse('Alice', 'no-space');
+    await settle();
+    expect(h.sent).toEqual([{ to: 'alice', text: copy.fileRefused('no-space', 5) }]);
+    expect(h.sent[0]?.text).not.toMatch(/\d/);
+  });
+
   it('sends the same refusal to the same person once a minute', async () => {
     const h = harness();
     h.refuse('bob', 'busy');

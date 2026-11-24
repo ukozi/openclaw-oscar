@@ -19,6 +19,8 @@ type Live = {
   // Whether a file that is not a picture, a PDF or text is kept.
   anyType: boolean;
   maxBytes: number;
+  // What the offer said all its files hold.
+  total: number;
   begun: number;
   kept: Kept[];
   refusals: Set<Refusal>;
@@ -265,6 +267,19 @@ export function createSendFileIntake(
       refuse(from, refusal, maxBytes);
       return;
     }
+    const free = await deps.free();
+    if (stopped) return;
+    if (free === undefined) deps.log.info('the free space of the disk could not be read', { from });
+    else {
+      // The transfers that run are counted whole, whatever they have written.
+      const running = [...live.values()].reduce((sum, other) => sum + other.total, 0);
+      if (free < ev.totalBytes + running + FILES_LIMITS.spareBytes) {
+        deps.log.warn('declining a file offer the disk has no room for', { from, free, offered: ev.totalBytes, running, spare: FILES_LIMITS.spareBytes });
+        await decline(ev.id);
+        deps.refuse(from, 'no-space');
+        return;
+      }
+    }
     const slot = deps.slots.take(from, 'send-file');
     if (slot !== 'ok') {
       await decline(ev.id);
@@ -272,7 +287,7 @@ export function createSendFileIntake(
       return;
     }
     const t: Live = {
-      id: ev.id, peer: from, display: ev.fromDisplay, owner, anyType: owner && policy.files.anyType, maxBytes, begun: 0, kept: [], refusals: new Set(), over: false,
+      id: ev.id, peer: from, display: ev.fromDisplay, owner, anyType: owner && policy.files.anyType, maxBytes, total: ev.totalBytes, begun: 0, kept: [], refusals: new Set(), over: false,
     };
     live.set(ev.id, t);
     moved(t);

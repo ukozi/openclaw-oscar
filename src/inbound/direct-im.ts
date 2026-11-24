@@ -8,7 +8,7 @@ import type { Picture } from '../sending/plan.js';
 import type { SendOutcome } from '../sending/send-file.js';
 import { FILES_LIMITS, senderGate } from './media-gate.js';
 import type { GateResult, MediaEvent, Refusal, Slots, TurnMedia } from './media-gate.js';
-import type { openInbound, removeInbound, saveInbound } from './media-store.js';
+import type { freeInbound, openInbound, removeInbound, saveInbound } from './media-store.js';
 import { baseName, sniff } from './sniff.js';
 
 export type IntakeDeps = {
@@ -17,6 +17,7 @@ export type IntakeDeps = {
   save: typeof saveInbound;
   open: typeof openInbound;
   remove: typeof removeInbound;
+  free: typeof freeInbound;
   deliver: (ev: MediaEvent) => void;
   refuse: (to: string, why: Refusal, maxBytes?: number) => void;
   stranger: (name: string, display: string) => void;
@@ -40,7 +41,7 @@ function cutText(text: string): string {
 
 export function createDirectImIntake(
   session: Pick<OscarSession, 'on' | 'acceptDirectIm' | 'declineDirectIm' | 'closeDirectIm' | 'openDirectIm' | 'sendDirectMessage'>,
-  deps: Omit<IntakeDeps, 'open' | 'remove'>,
+  deps: Omit<IntakeDeps, 'open' | 'remove' | 'free'>,
 ): {
   // Sends the pictures in the live session with the person, or in a new one. onEnd is called once.
   // 'too-many' when the person would have more than 3 pictures waiting or on their way.
