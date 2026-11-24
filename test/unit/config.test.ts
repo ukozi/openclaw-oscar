@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   RELOAD_NOOP_PREFIXES, ROOM_CHUNK_MAX, ROOT_ONLY_KEYS, buddyList, configProblems, defaultAccountId, listAccountIds,
-  OscarConfigSchema, UI_HINTS, oscarChannelConfigSchema, readPolicy, resolveAccount, rosterHash,
+  OscarConfigSchema, SMALL_FILE_BYTES, UI_HINTS, fileLimit, oscarChannelConfigSchema, readPolicy, resolveAccount, rosterHash, smallLimit,
 } from '../../src/config.js';
 import type { ChainConfig } from '../../src/config.js';
 
@@ -263,36 +263,69 @@ describe('files', () => {
   const files = (patch: Sec) => cfgOf({ ...good(), files: patch });
 
   it('reads files off by default with a 10 MB limit', () => {
-    expect(readPolicy(cfgOf(good())).files).toEqual({ directIm: false, sendFile: false, maxBytes: 10 * MB });
-    expect(readPolicy(undefined).files).toEqual({ directIm: false, sendFile: false, maxBytes: 10 * MB });
-    expect(readPolicy(files({})).files).toEqual({ directIm: false, sendFile: false, maxBytes: 10 * MB });
+    const off = { directIm: false, sendFile: false, anyType: false, maxBytes: 10 * MB };
+    expect(readPolicy(cfgOf(good())).files).toEqual(off);
+    expect(readPolicy(undefined).files).toEqual(off);
+    expect(readPolicy(files({})).files).toEqual(off);
   });
 
   it('reads files.directIm, files.sendFile, files.maxMb and files.relayHost', () => {
     const sec = { directIm: true, sendFile: true, maxMb: 25, relayHost: 'relay.example.net' };
     expect(configProblems(files(sec))).toEqual([]);
-    expect(readPolicy(files(sec)).files).toEqual({ directIm: true, sendFile: true, maxBytes: 25 * MB, relayHost: 'relay.example.net' });
-    expect(readPolicy(files({ directIm: true })).files).toEqual({ directIm: true, sendFile: false, maxBytes: 10 * MB });
-    expect(readPolicy(files({ sendFile: true, maxMb: 1 })).files).toEqual({ directIm: false, sendFile: true, maxBytes: 1 * MB });
+    expect(readPolicy(files(sec)).files).toEqual({ directIm: true, sendFile: true, anyType: false, maxBytes: 25 * MB, relayHost: 'relay.example.net' });
+    expect(readPolicy(files({ directIm: true })).files).toEqual({ directIm: true, sendFile: false, anyType: false, maxBytes: 10 * MB });
+    expect(readPolicy(files({ sendFile: true, maxMb: 1 })).files).toEqual({ directIm: false, sendFile: true, anyType: false, maxBytes: 1 * MB });
     for (const relayHost of ['192.0.2.7', '2001:db8::7', '::ffff:192.0.2.7']) {
       expect(configProblems(files({ relayHost })), relayHost).toEqual([]);
       expect(readPolicy(files({ relayHost })).files.relayHost).toBe(relayHost);
     }
   });
 
-  it('turns both switches off when no owner is set', () => {
+  it('reads files.anyType, off by default', () => {
+    expect(configProblems(files({ anyType: true }))).toEqual([]);
+    expect(readPolicy(files({ anyType: true })).files.anyType).toBe(true);
+    expect(readPolicy(files({ anyType: false })).files.anyType).toBe(false);
+    expect(readPolicy(files({ sendFile: true })).files.anyType).toBe(false);
+    expect(configProblems(files({ anyType: 'yes' })).some((p) => p.startsWith('channels.oscar.files.anyType:'))).toBe(true);
+    expect(readPolicy(files({ anyType: 'yes' })).files.anyType).toBe(false);
+  });
+
+  it('turns the switches off when no owner is set', () => {
     for (const owners of [[], undefined, ['*']]) {
-      expect(readPolicy(cfgOf({ ...good(), owners, files: { directIm: true, sendFile: true, maxMb: 5 } })).files)
-        .toEqual({ directIm: false, sendFile: false, maxBytes: 5 * MB });
+      expect(readPolicy(cfgOf({ ...good(), owners, files: { directIm: true, sendFile: true, anyType: true, maxMb: 5 } })).files)
+        .toEqual({ directIm: false, sendFile: false, anyType: false, maxBytes: 5 * MB });
     }
   });
 
-  it('refuses files.maxMb outside 1 to 25', () => {
-    for (const maxMb of [0, 26, 2.5, -1]) {
+  it('takes files.maxMb up to 2047', () => {
+    for (const maxMb of [1, 25, 26, 1536, 2047]) {
+      expect(configProblems(files({ maxMb })), String(maxMb)).toEqual([]);
+      expect(readPolicy(files({ maxMb })).files.maxBytes).toBe(maxMb * MB);
+    }
+  });
+
+  it('refuses files.maxMb outside 1 to 2047', () => {
+    for (const maxMb of [0, 2048, 1.5, 2.5, -1]) {
       const problems = configProblems(files({ maxMb }));
       expect(problems.some((p) => p.startsWith('channels.oscar.files.maxMb:')), `${maxMb}: ${problems.join(' | ')}`).toBe(true);
       expect(readPolicy(files({ maxMb })).files.maxBytes).toBe(10 * MB);
     }
+  });
+
+  it('keeps the small limit at 25 MB whatever files.maxMb is', () => {
+    expect(SMALL_FILE_BYTES).toBe(25 * MB);
+    expect(smallLimit(readPolicy(files({ maxMb: 10 })).files)).toBe(10 * MB);
+    expect(smallLimit(readPolicy(files({ maxMb: 25 })).files)).toBe(25 * MB);
+    expect(smallLimit(readPolicy(files({ maxMb: 1536 })).files)).toBe(25 * MB);
+  });
+
+  it('gives an owner files.maxMb and anyone else the small limit', () => {
+    const large = readPolicy(files({ maxMb: 1536 })).files;
+    expect(fileLimit(large, true)).toBe(1536 * MB);
+    expect(fileLimit(large, false)).toBe(25 * MB);
+    const small = readPolicy(files({ maxMb: 5 })).files;
+    expect(fileLimit(small, true)).toBe(5 * MB);
+    expect(fileLimit(small, false)).toBe(5 * MB);
   });
 
   it('refuses an unknown key under files', () => {
@@ -319,13 +352,13 @@ describe('files', () => {
   });
 
   it('restarts the account when files changes', () => {
-    for (const path of ['channels.oscar.files', 'channels.oscar.files.directIm', 'channels.oscar.files.sendFile', 'channels.oscar.files.maxMb', 'channels.oscar.files.relayHost']) {
+    for (const path of ['channels.oscar.files', 'channels.oscar.files.directIm', 'channels.oscar.files.sendFile', 'channels.oscar.files.anyType', 'channels.oscar.files.maxMb', 'channels.oscar.files.relayHost']) {
       expect(RELOAD_NOOP_PREFIXES.some((p) => path === p || path.startsWith(`${p}.`)), path).toBe(false);
     }
   });
 
   it('gives each files key a label', () => {
-    for (const key of ['files.directIm', 'files.sendFile', 'files.maxMb', 'files.relayHost'] as const) {
+    for (const key of ['files.directIm', 'files.sendFile', 'files.anyType', 'files.maxMb', 'files.relayHost'] as const) {
       expect(UI_HINTS[key].label.length, key).toBeGreaterThan(0);
       expect(UI_HINTS[key].help.length, key).toBeGreaterThan(0);
     }

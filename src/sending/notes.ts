@@ -1,4 +1,4 @@
-import { readPolicy } from '../config.js';
+import { readPolicy, smallLimit } from '../config.js';
 import { copy } from '../copy.js';
 import { FILES_LIMITS } from '../inbound/media-gate.js';
 import { normalizeName, normalizeRoom } from '../names.js';
@@ -23,7 +23,7 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const maxMbOf = (cfg: unknown): number => Math.round(readPolicy(cfg).files.maxBytes / (1024 * 1024));
+const maxMbOf = (cfg: unknown): number => Math.round(smallLimit(readPolicy(cfg).files) / (1024 * 1024));
 
 export function createSendNotes(p: {
   getCfg: () => unknown;

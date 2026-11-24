@@ -4,15 +4,16 @@ import { FILES_LIMITS } from '../../../src/inbound/media-gate.js';
 import { createRoomNotes, createSendNotes } from '../../../src/sending/notes.js';
 import type { SendProblem } from '../../../src/sending/notes.js';
 
-const cfg = { channels: { oscar: { owners: ['alice'], allowFrom: ['bob'], files: { sendFile: true, maxMb: 5 } } } };
+const cfgOf = (maxMb: number) => ({ channels: { oscar: { owners: ['alice'], allowFrom: ['bob'], files: { sendFile: true, maxMb } } } });
+const cfg = cfgOf(5);
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-function harness(send?: (to: string, text: string) => Promise<void>) {
+function harness(send?: (to: string, text: string) => Promise<void>, from: unknown = cfg) {
   const clock = { at: 1_000_000 };
   const sent: { to: string; text: string }[] = [];
   const warnings: { msg: string; fields?: Record<string, unknown> }[] = [];
   const note = createSendNotes({
-    getCfg: () => cfg,
+    getCfg: () => from,
     now: () => clock.at,
     log: { debug() {}, info() {}, warn: (msg, fields) => void warnings.push({ msg, ...(fields ? { fields } : {}) }), error() {} },
     send: send ?? (async (to, text) => void sent.push({ to, text })),
@@ -43,6 +44,13 @@ describe('createSendNotes', () => {
     h.note('Bob', 'too-large');
     await settle();
     expect(h.sent).toEqual([{ to: 'bob', text: copy.fileNotSent('too-large', { maxMb: 5 }) }]);
+  });
+
+  it('names 25 MB when files.maxMb is larger', async () => {
+    const h = harness(undefined, cfgOf(1536));
+    h.note('alice', 'too-large');
+    await settle();
+    expect(h.sent).toEqual([{ to: 'alice', text: copy.fileNotSent('too-large', { maxMb: 25 }) }]);
   });
 
   it('sends a reason to one person once a minute', async () => {
@@ -99,18 +107,25 @@ describe('createRoomNotes', () => {
   const ROOM = { exchange: 4 as const, name: 'testroom' };
   const OTHER = { exchange: 4 as const, name: 'bobsden' };
 
-  function roomHarness(send?: () => Promise<void>) {
+  function roomHarness(send?: () => Promise<void>, from: unknown = cfg) {
     const clock = { at: 1_000_000 };
     const sent: { room: string; text: string }[] = [];
     const warnings: { msg: string; fields?: Record<string, unknown> }[] = [];
     const note = createRoomNotes({
-      getCfg: () => cfg,
+      getCfg: () => from,
       now: () => clock.at,
       log: { debug() {}, info() {}, warn: (msg, fields) => void warnings.push({ msg, ...(fields ? { fields } : {}) }), error() {} },
       send: send ?? (async (room, text) => void sent.push({ room: room.name, text })),
     });
     return { clock, sent, warnings, note };
   }
+
+  it('names 25 MB in a room when files.maxMb is larger', async () => {
+    const h = roomHarness(undefined, cfgOf(1536));
+    h.note(ROOM, 'too-large');
+    await settle();
+    expect(h.sent).toEqual([{ room: 'testroom', text: copy.fileNotSent('too-large', { maxMb: 25 }) }]);
+  });
 
   it('sends the line into the room, once a minute for each room', async () => {
     const h = roomHarness();

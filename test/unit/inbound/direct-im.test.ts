@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { copy } from '../../../src/copy.js';
 import { createDirectImIntake } from '../../../src/inbound/direct-im.js';
-import { FILES_LIMITS, Slots } from '../../../src/inbound/media-gate.js';
+import { FILES_LIMITS, Slots, createRefusals } from '../../../src/inbound/media-gate.js';
 import type { MediaEvent, Refusal } from '../../../src/inbound/media-gate.js';
 import { directImLimits } from '../../../src/oscar/index.js';
 import type { DirectImEnd, DirectMessageEvent, OscarEvents } from '../../../src/oscar/index.js';
@@ -65,6 +66,9 @@ function setup(sec: Record<string, unknown> = {}) {
   const strangers: { name: string; display: string }[] = [];
   const saved: { contentType: string; name: string; maxBytes: number; size: number }[] = [];
   const warnings: string[] = [];
+  // What the person reads for each refusal.
+  const lines: { to: string; text: string }[] = [];
+  const say = createRefusals({ getCfg: () => state.cfg, now: clock.now, log: { debug() {}, info() {}, warn() {}, error() {} }, send: async (to, text) => void lines.push({ to, text }) });
   const state = {
     cfg: { channels: { oscar: { owners: ['alice'], allowFrom: ['bob'], files: { directIm: true }, chain: { roster: [{ screenName: 'botone' }, { screenName: 'bottwo' }] }, ...sec } } } as unknown,
     admit: true,
@@ -91,7 +95,10 @@ function setup(sec: Record<string, unknown> = {}) {
       return { path: `/media/inbound/${saved.length}` };
     },
     deliver: (ev) => void delivered.push(ev),
-    refuse: (to, why) => void refused.push({ to, why }),
+    refuse: (to, why, maxBytes) => {
+      refused.push({ to, why });
+      say(to, why, maxBytes);
+    },
     stranger: (name, display) => void strangers.push({ name, display }),
   });
   const offer = async (from: string, id = `${from.toLowerCase()}-1`): Promise<string> => {
@@ -116,7 +123,7 @@ function setup(sec: Record<string, unknown> = {}) {
     emit('directIm', { id, peer, role, state: 'open' });
     await intake.idle();
   };
-  return { session, emit, calls, fail, clock, slots, delivered, refused, strangers, saved, warnings, state, intake, offer, message, closed, sent, ends, give, opens };
+  return { session, emit, calls, fail, clock, slots, delivered, refused, lines, strangers, saved, warnings, state, intake, offer, message, closed, sent, ends, give, opens };
 }
 
 describe('Direct IM intake', () => {
@@ -264,6 +271,20 @@ describe('Direct IM intake', () => {
     expect(s.saved).toEqual([]);
   });
 
+  it('refuses a picture over 25 MB when files.maxMb is larger', async () => {
+    const s = setup({ files: { directIm: true, maxMb: 1536 } });
+    const id = await s.offer('Alice');
+    const big = new Uint8Array(25 * MB + 1);
+    big.set(PNG);
+    await s.message(id, { pictures: [{ name: 'big.png', bytes: big }] });
+    expect(s.refused).toEqual([{ to: 'alice', why: 'too-large' }]);
+    expect(s.lines).toEqual([{ to: 'alice', text: copy.fileRefused('too-large', 25) }]);
+    expect(s.delivered).toEqual([]);
+    expect(s.saved).toEqual([]);
+    await s.message(id, { pictures: [{ name: 'fits.png', bytes: big.subarray(0, 25 * MB) }] });
+    expect(s.saved).toEqual([{ contentType: 'image/png', name: 'fits.png', maxBytes: 25 * MB, size: 25 * MB }]);
+  });
+
   it('refuses more than three pictures in one message', async () => {
     const s = setup();
     const id = await s.offer('Alice');
@@ -404,6 +425,19 @@ describe('Direct IM intake', () => {
     expect(s.refused).toEqual([]);
     expect(s.slots.active()).toBe(0);
     expect(s.clock.pending()).toBe(0);
+  });
+
+  it('counts the total of a session from 25 MB when files.maxMb is larger', async () => {
+    const s = setup({ files: { directIm: true, maxMb: 1536 } });
+    const id = await s.offer('Alice');
+    const big = new Uint8Array(25 * MB);
+    big.set(PNG);
+    const { maxSessionBytes } = directImLimits(25 * MB);
+    const count = Math.ceil(maxSessionBytes / big.byteLength);
+    for (let n = 0; n < count; n += 1) await s.message(id, { pictures: [{ name: 'a.png', bytes: big }] });
+    await s.closed(id, 'alice', 'too-large', 'peer');
+    expect(s.delivered).toHaveLength(count);
+    expect(s.refused).toEqual([]);
   });
 
   it('closes a session that brings a message after the setting went off', async () => {
@@ -720,6 +754,20 @@ describe('Direct IM intake, sending', () => {
     s.fail.send = undefined;
     await s.give('alice', 'b.gif');
     expect(s.ends).toEqual(['failed', 'done']);
+  });
+
+  it('keeps the pictures of one message within 25 MB when files.maxMb is larger', async () => {
+    const s = setup({ files: { directIm: true, maxMb: 1536 } });
+    const big = (name: string, size: number): Picture => {
+      const bytes = new Uint8Array(size);
+      bytes.set(GIF);
+      return { name, bytes, width: 1, height: 1 };
+    };
+    s.intake.send('alice', [big('a.gif', 13 * MB), big('b.gif', 13 * MB), big('c.gif', 12 * MB)], (outcome) => void s.ends.push(outcome));
+    await s.intake.idle();
+    await s.opens(OUT, 'alice');
+    expect(s.sent.map((m) => m.names)).toEqual([['a.gif'], ['b.gif', 'c.gif']]);
+    expect(s.ends).toEqual(['done']);
   });
 
   it('reports failed when the session ends while the pictures go out', async () => {

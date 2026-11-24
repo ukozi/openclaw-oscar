@@ -396,6 +396,12 @@ describe('pictures and files', () => {
     await on.stop();
   });
 
+  it('gives the session 25 MB when files.maxMb is larger', async () => {
+    const t = await boot({ directIm: true, sendFile: true, anyType: true, maxMb: 1536 });
+    expect(t.options.transfers).toEqual({ directIm: true, sendFile: true, maxBytes: 25 * 1024 * 1024, allowOffer: expect.any(Function) });
+    await t.stop();
+  });
+
   it('gives the session an offer rule that drops a stranger and reports the attempt', async () => {
     const t = await boot({ directIm: true, sendFile: true });
     const rule = (t.options.transfers as { allowOffer?: (kind: string, from: string) => boolean }).allowOffer;

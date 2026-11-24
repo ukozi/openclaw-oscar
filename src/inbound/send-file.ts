@@ -1,4 +1,4 @@
-import { readPolicy } from '../config.js';
+import { readPolicy, smallLimit } from '../config.js';
 import type { RootPolicy } from '../config.js';
 import { normalizeName } from '../names.js';
 import type { FileOfferEvent, FileSink, FileWriter, IncomingFile, OscarSession, TransferEvent, TransferFailure } from '../oscar/index.js';
@@ -167,7 +167,7 @@ export function createSendFileIntake(
       await decline(ev.id);
       return;
     }
-    const maxBytes = policy.files.maxBytes;
+    const maxBytes = smallLimit(policy.files);
     const refusal: Refusal | undefined =
       ev.folder || ev.count > FILES_LIMITS.perOffer ? 'too-many' : ev.totalBytes > Math.max(1, ev.count) * maxBytes ? 'too-large' : undefined;
     if (refusal !== undefined) {

@@ -1,4 +1,4 @@
-import { readPolicy } from '../config.js';
+import { readPolicy, smallLimit } from '../config.js';
 import type { FilesPolicy } from '../config.js';
 import type { createDirectImIntake } from '../inbound/direct-im.js';
 import { FILES_LIMITS } from '../inbound/media-gate.js';
@@ -85,7 +85,7 @@ export function createMediaSender(deps: Deps): MediaSender {
     const others: { url: string; file: OutFile }[] = [];
     for (const url of urls) {
       const got = await loadOutgoing({
-        url, cfg: p.cfg, role, maxBytes: files.maxBytes, log: deps.log,
+        url, cfg: p.cfg, role, maxBytes: smallLimit(files), log: deps.log,
         ...(p.agentId !== undefined ? { agentId: p.agentId } : {}),
         ...(role === 'owner' && p.host ? { host: p.host } : {}),
       });

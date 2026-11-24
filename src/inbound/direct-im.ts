@@ -1,4 +1,4 @@
-import { readPolicy } from '../config.js';
+import { readPolicy, smallLimit } from '../config.js';
 import type { RootPolicy } from '../config.js';
 import { normalizeName } from '../names.js';
 import { directImLimits } from '../oscar/index.js';
@@ -16,7 +16,7 @@ export type IntakeDeps = {
   admit: (from: string, policy: RootPolicy) => Promise<boolean>;
   save: typeof saveInbound;
   deliver: (ev: MediaEvent) => void;
-  refuse: (to: string, why: Refusal) => void;
+  refuse: (to: string, why: Refusal, maxBytes?: number) => void;
   stranger: (name: string, display: string) => void;
 };
 
@@ -117,7 +117,7 @@ export function createDirectImIntake(
 
   // The pictures go out in the order given; a message holds at most three, and no more bytes than one file may have.
   const post = (id: string, s: Live, batches: Batch[]): void => {
-    const maxBytes = readPolicy(deps.getCfg()).files.maxBytes;
+    const maxBytes = smallLimit(readPolicy(deps.getCfg()).files);
     const items = batches.flatMap((batch) => batch.pictures.map((picture) => ({ batch, picture })));
     const lastOf = new Map(items.map((item, at) => [item.batch, at]));
     const failed = new Set<Batch>();
@@ -276,7 +276,7 @@ export function createDirectImIntake(
     const s = end(ev.id);
     if (!s || ev.end !== 'too-large') return;
     // The session's total ends it the same way, after a message that was taken.
-    const limits = directImLimits(readPolicy(deps.getCfg()).files.maxBytes);
+    const limits = directImLimits(smallLimit(readPolicy(deps.getCfg()).files));
     if (s.bytes + limits.maxMessageBytes > limits.maxSessionBytes) deps.log.info('a Direct IM session reached its total', { peer: s.peer });
     else deps.refuse(s.peer, 'too-large');
   };
@@ -305,10 +305,11 @@ export function createDirectImIntake(
     }
     const refusals = new Set<Refusal>();
     const media: TurnMedia[] = [];
+    const maxBytes = smallLimit(policy.files);
     if (ev.pictures.length > FILES_LIMITS.perOffer) refusals.add('too-many');
     else {
       for (const picture of ev.pictures) {
-        if (picture.bytes.byteLength > policy.files.maxBytes) {
+        if (picture.bytes.byteLength > maxBytes) {
           refusals.add('too-large');
           continue;
         }
@@ -319,7 +320,7 @@ export function createDirectImIntake(
         }
         const name = baseName(picture.name);
         try {
-          const saved = await deps.save({ bytes: picture.bytes, contentType: found.contentType, name, maxBytes: policy.files.maxBytes });
+          const saved = await deps.save({ bytes: picture.bytes, contentType: found.contentType, name, maxBytes });
           media.push({ path: saved.path, contentType: found.contentType, kind: 'image', name, bytes: picture.bytes.byteLength, via: 'direct-im' });
         } catch (err) {
           deps.log.warn('a Direct IM picture was not saved', { from: s.peer, error: errText(err) });

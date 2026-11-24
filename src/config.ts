@@ -42,7 +42,8 @@ export const UI_HINTS = {
   dangerouslyAllowOpenDm: { label: 'Allow dmPolicy open', advanced: true },
   'files.directIm': { label: 'Pictures over Direct IM', help: 'The bot takes pictures from owners and approved people, and sends them pictures. Off by default.' },
   'files.sendFile': { label: 'Files over Send File', help: 'The bot takes pictures, PDFs and text files from owners and approved people, Markdown included, and sends them files of any kind. Off by default.' },
-  'files.maxMb': { label: 'Largest file (MB)', placeholder: '10', help: 'From 1 to 25. The default is 10.' },
+  'files.maxMb': { label: 'Largest file (MB)', placeholder: '10', help: 'From 1 to 2047. The default is 10. More than 25 counts only for a file an owner sends the bot over Send File.' },
+  'files.anyType': { label: 'Files of any kind from owners', help: 'The bot takes a file of any kind from an owner over Send File. Off by default.' },
   buddyIcon: { label: 'Use the agent\'s avatar as the buddy icon', help: 'The avatar must be square. On by default.' },
   'files.relayHost': { label: 'Relay host', help: 'The server\'s rendezvous relay, when it runs on another host. The bot connects only to its server and this host.', advanced: true },
 };
@@ -66,7 +67,7 @@ export type ChainConfig = {
 export type RoomMode = 'team' | 'lounge' | 'watch';
 export type RoomTrust = 'private' | 'public';
 export type RoomProfile = { mode: RoomMode; trust?: RoomTrust; rank?: string[] };
-export type FilesPolicy = { directIm: boolean; sendFile: boolean; maxBytes: number; relayHost?: string };
+export type FilesPolicy = { directIm: boolean; sendFile: boolean; anyType: boolean; maxBytes: number; relayHost?: string };
 
 export type RootPolicy = {
   owners: string[]; allowFrom: string[];
@@ -142,7 +143,9 @@ const profileShape = {
   rank: z.array(z.string().min(1)).optional(),
 };
 const MB = 1024 * 1024;
-const MAX_MB = { min: 1, max: 25, fallback: 10 };
+const MAX_MB = { min: 1, max: 2047, fallback: 10 };
+// Direct IM and sending hold a file in memory, so they stop here whatever files.maxMb is.
+export const SMALL_FILE_BYTES = 25 * MB;
 const relayHostSchema = z.string().min(1).max(253).regex(/^[A-Za-z0-9.:-]+$/);
 // A colon outside an IPv6 address is a port.
 const hasPort = (host: string): boolean => host.includes(':') && isIP(host) !== 6;
@@ -186,6 +189,7 @@ const rootShape = {
     directIm: z.boolean().optional(),
     sendFile: z.boolean().optional(),
     maxMb: z.number().int().min(MAX_MB.min).max(MAX_MB.max).optional(),
+    anyType: z.boolean().optional(),
     relayHost: relayHostSchema.optional(),
   }).strict().optional(),
   buddyIcon: z.boolean().optional(),
@@ -467,9 +471,18 @@ function readFiles(files: Obj, owned: boolean): FilesPolicy {
   return {
     directIm: owned && bool(files.directIm, false),
     sendFile: owned && bool(files.sendFile, false),
+    anyType: owned && bool(files.anyType, false),
     maxBytes: mb * MB,
     ...(relay ? { relayHost: relay } : {}),
   };
+}
+
+export function smallLimit(files: FilesPolicy): number {
+  return Math.min(files.maxBytes, SMALL_FILE_BYTES);
+}
+
+export function fileLimit(files: FilesPolicy, owner: boolean): number {
+  return owner ? files.maxBytes : smallLimit(files);
 }
 
 function readProfile(entry: Obj): RoomProfile {

@@ -217,6 +217,19 @@ describe('sendMediaTo', () => {
     expect(sdk.loads.at(-1)?.options).toMatchObject({ maxBytes: MB });
   });
 
+  it('sends no file over 25 MB when files.maxMb is larger', async () => {
+    const t = setup({ sendFile: true, maxMb: 1536 });
+    const big = `${FAKE_MEDIA_DIR}/outbound/big.bin`;
+    sdk.files.set(big, { buffer: Buffer.alloc(25 * MB + 1, 0x61) });
+    await t.send('alice', [big]);
+    expect(t.notes).toEqual([{ to: 'alice', why: 'too-large' }]);
+    expect(t.offers).toEqual([]);
+    expect(sdk.loads.at(-1)?.options).toMatchObject({ maxBytes: 25 * MB });
+    sdk.files.set(big, { buffer: Buffer.alloc(25 * MB, 0x61) });
+    await t.send('alice', [big]);
+    expect(t.offers.map((o) => o.files.map((f) => f.bytes.byteLength))).toEqual([[25 * MB]]);
+  });
+
   it('says so when more than three were handed over, and sends three', async () => {
     const t = setup();
     await t.send('alice', [REPORT, REPORT, REPORT, REPORT, REPORT]);

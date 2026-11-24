@@ -1,4 +1,4 @@
-import { readPolicy } from '../config.js';
+import { readPolicy, smallLimit } from '../config.js';
 import type { RootPolicy } from '../config.js';
 import { copy } from '../copy.js';
 import { normalizeName } from '../names.js';
@@ -77,16 +77,16 @@ export function createRefusals(p: {
   now: () => number;
   log: Logger;
   send: (to: string, text: string) => Promise<void>;
-}): (to: string, why: Refusal) => void {
+}): (to: string, why: Refusal, maxBytes?: number) => void {
   const lastAt = new Map<string, number>();
-  return (to, why) => {
+  return (to, why, maxBytes) => {
     const name = normalizeName(to);
     const at = p.now();
     for (const [key, sent] of lastAt) if (at - sent >= FILES_LIMITS.refusalCooldownMs) lastAt.delete(key);
     const key = `${why}:${name}`;
     if (!name || lastAt.has(key)) return;
     lastAt.set(key, at);
-    const maxMb = Math.round(readPolicy(p.getCfg()).files.maxBytes / (1024 * 1024));
+    const maxMb = Math.round((maxBytes ?? smallLimit(readPolicy(p.getCfg()).files)) / (1024 * 1024));
     p.send(name, copy.fileRefused(why, maxMb)).catch((err: unknown) => {
       p.log.warn('refusal was not delivered', { to: name, why, error: err instanceof Error ? err.message : String(err) });
     });

@@ -88,10 +88,11 @@ describe('Slots', () => {
 });
 
 describe('createRefusals', () => {
-  const cfg = { channels: { oscar: { owners: ['alice'], allowFrom: ['bob'], files: { sendFile: true, maxMb: 5 } } } };
+  const MB = 1024 * 1024;
+  const cfgOf = (maxMb: number) => ({ channels: { oscar: { owners: ['alice'], allowFrom: ['bob'], files: { sendFile: true, maxMb } } } });
   const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-  function harness(send?: (to: string, text: string) => Promise<void>) {
+  function harness(send?: (to: string, text: string) => Promise<void>, cfg: unknown = cfgOf(5)) {
     const clock = { at: 1_000_000 };
     const sent: { to: string; text: string }[] = [];
     const warnings: { msg: string; fields?: Record<string, unknown> }[] = [];
@@ -109,6 +110,20 @@ describe('createRefusals', () => {
     h.refuse('Bob', 'too-large');
     await settle();
     expect(h.sent).toEqual([{ to: 'bob', text: copy.fileRefused('too-large', 5) }]);
+  });
+
+  it('names 25 MB when files.maxMb is larger', async () => {
+    const h = harness(undefined, cfgOf(1536));
+    h.refuse('bob', 'too-large');
+    await settle();
+    expect(h.sent).toEqual([{ to: 'bob', text: copy.fileRefused('too-large', 25) }]);
+  });
+
+  it('names the limit it is given', async () => {
+    const h = harness(undefined, cfgOf(1536));
+    h.refuse('alice', 'too-large', 40 * MB);
+    await settle();
+    expect(h.sent).toEqual([{ to: 'alice', text: copy.fileRefused('too-large', 40) }]);
   });
 
   it('sends the same refusal to the same person once a minute', async () => {

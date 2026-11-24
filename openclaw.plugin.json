@@ -525,7 +525,10 @@
               "maxMb": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 25
+                "maximum": 2047
+              },
+              "anyType": {
+                "type": "boolean"
               },
               "relayHost": {
                 "type": "string",
@@ -807,7 +810,11 @@
         "files.maxMb": {
           "label": "Largest file (MB)",
           "placeholder": "10",
-          "help": "From 1 to 25. The default is 10."
+          "help": "From 1 to 2047. The default is 10. More than 25 counts only for a file an owner sends the bot over Send File."
+        },
+        "files.anyType": {
+          "label": "Files of any kind from owners",
+          "help": "The bot takes a file of any kind from an owner over Send File. Off by default."
         },
         "buddyIcon": {
           "label": "Use the agent's avatar as the buddy icon",

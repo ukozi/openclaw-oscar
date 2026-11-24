@@ -18,7 +18,7 @@ const webp = () => bytes('RIFF', u32le(26), 'WEBPVP8 ', u32le(10), [0x9d, 0x01, 
 const pdf = () => bytes('%PDF-1.7\n1 0 obj\n<< >>\nendobj\n%%EOF\n');
 const text = (s: string) => new TextEncoder().encode(s);
 
-const policy = (over: Partial<FilesPolicy> = {}): FilesPolicy => ({ directIm: true, sendFile: true, maxBytes: 10 * 1024 * 1024, ...over });
+const policy = (over: Partial<FilesPolicy> = {}): FilesPolicy => ({ directIm: true, sendFile: true, anyType: false, maxBytes: 10 * 1024 * 1024, ...over });
 
 describe('classify', () => {
   it('classes a GIF, a JPEG, a PNG and a BMP as pictures with their size', () => {

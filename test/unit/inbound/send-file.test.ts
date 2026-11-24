@@ -267,6 +267,31 @@ describe('Send File intake', () => {
     expect(s.calls.at(-1)).toBe(`accept ${fits}`);
   });
 
+  it("declines an approved person's offer over 25 MB when files.maxMb is larger", async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 1536 } });
+    const id = await s.offer('Bob', { totalBytes: 25 * MB + 1 });
+    expect(s.calls).toEqual([`decline ${id}`]);
+    expect(s.refused).toEqual([{ to: 'bob', why: 'too-large' }]);
+    const fits = await s.offer('Bob', { id: 'bob-2', totalBytes: 25 * MB });
+    expect(s.calls.at(-1)).toBe(`accept ${fits}`);
+  });
+
+  it("declines an owner's offer over 25 MB when files.maxMb is larger", async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 1536 } });
+    const id = await s.offer('Alice', { totalBytes: 25 * MB + 1 });
+    expect(s.calls).toEqual([`decline ${id}`]);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'too-large' }]);
+  });
+
+  it('stops a file over 25 MB inside an offer that fits when files.maxMb is larger', async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 1536 } });
+    const id = await s.offer('Alice', { count: 2, totalBytes: 26 * MB });
+    expect(await s.feed(id, [{ name: 'big.txt', bytes: NOTES }], 25 * MB + 1)).toBeInstanceOf(Error);
+    await s.transfer(id, 'alice', { state: 'failed', failure: 'folder-problem' });
+    expect(s.refused).toEqual([{ to: 'alice', why: 'too-large' }]);
+    expect(s.saved).toEqual([]);
+  });
+
   it('stops a transfer whose file is larger than the offer said', async () => {
     const s = setup({ files: { sendFile: true, maxMb: 1 } });
     const id = await s.offer('Alice', { count: 2, totalBytes: 2 * MB });

@@ -36,7 +36,7 @@ export function policyFixture(over: Partial<RootPolicy> = {}): RootPolicy {
     rooms: {},
     awareness: { lines: 5 },
     chain: chainConfig(),
-    files: { directIm: false, sendFile: false, maxBytes: 10 * 1024 * 1024 },
+    files: { directIm: false, sendFile: false, anyType: false, maxBytes: 10 * 1024 * 1024 },
     buddyIcon: true,
     ...over,
   };

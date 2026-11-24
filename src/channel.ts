@@ -5,7 +5,7 @@ import type { ChannelGatewayContext } from 'openclaw/plugin-sdk/channel-contract
 import { normalizeSecretInputString } from 'openclaw/plugin-sdk/secret-input';
 import { chainToolPolicy, installChain, uninstallChain } from './chain/wiring.js';
 import {
-  CHANNEL_ID, RELOAD_NOOP_PREFIXES, buddyList, defaultAccountId, listAccountIds, oscarChannelConfigSchema, readPolicy, resolveAccount,
+  CHANNEL_ID, RELOAD_NOOP_PREFIXES, buddyList, defaultAccountId, listAccountIds, oscarChannelConfigSchema, readPolicy, resolveAccount, smallLimit,
 } from './config.js';
 import type { ResolvedAccount } from './config.js';
 import { createBuddyIcon } from './icon.js';
@@ -151,7 +151,11 @@ export async function startAccount(ctx: ChannelGatewayContext<ResolvedAccount>):
     buddies: () => buddyList(readPolicy(getCfg()), account.screenName),
     log, loginBudget: sharedLoginBudget(),
     now, timers,
-    transfers: { ...files, allowOffer: offerRule({ self, getCfg, log, stranger: fileStranger }) },
+    transfers: {
+      directIm: files.directIm, sendFile: files.sendFile, maxBytes: smallLimit(files),
+      ...(files.relayHost !== undefined ? { relayHost: files.relayHost } : {}),
+      allowOffer: offerRule({ self, getCfg, log, stranger: fileStranger }),
+    },
     buddyIcon,
   });
   const presence = startPresence({
