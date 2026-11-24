@@ -31,6 +31,12 @@ describe('manifest', () => {
     }
   });
 
+  it('says how far the largest file goes and who may send any kind', () => {
+    const hints = manifest.channelConfigs?.[CHANNEL_ID]?.uiHints as Record<string, { label?: string; help?: string }> | undefined;
+    expect(hints?.['files.maxMb']?.help).toMatch(/From 1 to 2047.*More than 25 counts only for a file an owner sends the bot/);
+    expect(hints?.['files.anyType']?.help).toMatch(/any kind from an owner.*Off by default/);
+  });
+
   it('declares every tool name', () => {
     expect([...(manifest.contracts?.tools ?? [])].sort()).toEqual([...TOOL_NAMES].sort());
   });

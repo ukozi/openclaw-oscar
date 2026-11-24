@@ -74,9 +74,29 @@ describe('README says what operators must know', () => {
     ['the buddy icon setting', /agent's avatar as its buddy icon.*`buddyIcon` to false/],
     ['what the icon needs', /square.*48 by 48 JPEG.*7168 bytes.*GIF/],
     ['web links are loaded by the host', /loaded by OpenClaw/],
-    ['files stay until the host removes them', /`attachments\.ttlHours`.*`media\.ttlHours`.*deletes nothing/],
+    ['files stay until the host removes them', /`attachments\.ttlHours`.*`media\.ttlHours`.*Without that setting nothing is removed/],
+    ['any kind is a setting for owners', /`files\.anyType` to true.*any kind from an owner/],
+    ['how far files.maxMb goes', /`files\.maxMb` megabytes, 10 by default and at most 2047/],
+    ['more than 25 MB is for an owner over Send File', /above 25 counts only for a file an owner sends the bot over Send File/],
+    ['an approved person stays small', /approved person stays at pictures, PDFs and text of at most 25 MB/],
+    ['a Direct IM picture stays small', /Direct IM picture stops at 25 MB/],
+    ['the bot sends at most 25 MB', /sends at most 25 MB a file, whatever `files\.maxMb` is/],
+    ['a large offer gets more time', /15 minutes.*256 KB a second.*102 minutes for 1536 MB/],
+    ['the free space check', /declines a Send File offer that would leave.*less than 1 GB free/],
+    ['a file is written as it arrives', /written to OpenClaw's media folder as it arrives and kept only when it arrived whole/],
+    ['what is attached', /picture, a PDF or a text file of at most 25 MB reaches the agent as an attachment/],
+    ['a file that is saved and not attached', /`\[file saved, not attached: <path> \(<name>, <content type>, <bytes> bytes\)\]`.*its own tools/],
+    ['what the plugin removes', /removes only a file it saved and did not hand to the agent/],
+    ['plaintext and files of any kind', /can become that owner\. With `files\.anyType` on, that person can also put a file of any kind on this host/],
+    ['no file over 25 MB goes out', /does not send a folder or a file of more than 25 MB/],
+    ['a killed gateway can leave a temporary file', /killed while a file arrives can leave a temporary file in the media folder/],
+    ['a transfer ends with the server', /transfer through the relay ends when the server restarts/],
   ])('%s', (_name, pattern) => {
     expect(flat).toMatch(pattern);
+  });
+
+  it('does not say the plugin deletes nothing', () => {
+    expect(flat).not.toMatch(/deletes nothing/);
   });
 
   it('gives both install lines', () => {
@@ -103,6 +123,12 @@ describe('README config example', () => {
     expect(cfg.commands.config).toBe(true);
     expect(cfg.commands.ownerAllowFrom).toEqual(cfg.channels.oscar.owners.map((o) => `oscar:${o}`));
     expect(cfg.channels.oscar.accounts.botone?.password).toEqual({ source: 'env', provider: 'default', id: 'OSCAR_PASSWORD' });
+  });
+
+  it('shows the files settings at their defaults', () => {
+    const cfg = jsonBlock() as { channels: { oscar: { files: unknown } } };
+    expect(cfg.channels.oscar.files).toEqual({ directIm: false, sendFile: false, maxMb: 10, anyType: false });
+    expect(flat).toMatch(/`files` line shows the defaults/);
   });
 
   it('uses a room name with no dash, shaped like the one setup proposes', () => {
