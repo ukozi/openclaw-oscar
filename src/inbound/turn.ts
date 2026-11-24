@@ -38,6 +38,12 @@ function mediaPlaceholder(media: TurnMedia[]): string {
   return image ? `<media:image> (${media.length} images)` : `<media:document> (${media.length} attachments)`;
 }
 
+// The name cannot close the bracket or start a line of its own.
+function savedLine(m: TurnMedia): string {
+  const name = m.name.replace(/[\]\r\n\u2028\u2029]/g, '');
+  return `[file saved, not attached: ${m.path} (${name}, ${m.contentType}, ${m.bytes} bytes)]`;
+}
+
 export function imMessageId(turn: Pick<ImTurn, 'from' | 'cookie' | 'at'>): string {
   return turn.cookie !== 0n ? `${turn.from}:${turn.cookie}` : `${turn.from}:t${turn.at}`;
 }
@@ -58,7 +64,11 @@ export async function dispatchImTurn(turn: ImTurn, deps: TurnDeps): Promise<void
   getRuntime(deps.accountId)?.icon?.onTurn();
 
   const files = turn.media ?? [];
-  const text = files.length > 0 && turn.text.trim() === '' ? mediaPlaceholder(files) : turn.text;
+  const attached = files.filter((m) => m.attach);
+  const saved = files.filter((m) => !m.attach).map(savedLine);
+  const onlyFiles = files.length > 0 && turn.text.trim() === '';
+  const said = !onlyFiles ? [turn.text] : attached.length > 0 ? [mediaPlaceholder(attached)] : [];
+  const text = [...said, ...saved].join('\n');
   const body = owner ? text : neutralizeDirectives(text);
   const presence = presenceDispatch(
     { sessionKey: route.sessionKey, accountId: deps.accountId, origin: originOf(role), text: body },
@@ -78,7 +88,7 @@ export async function dispatchImTurn(turn: ImTurn, deps: TurnDeps): Promise<void
   if (files.length > 0) {
     untrusted.push({
       label: 'Files from the sender', source: CHANNEL_ID, type: 'oscar_files',
-      payload: { files: files.map((m) => ({ name: m.name, contentType: m.contentType, bytes: m.bytes, via: m.via })) },
+      payload: { files: files.map((m) => ({ name: m.name, contentType: m.contentType, bytes: m.bytes, via: m.via, ...(m.attach ? {} : { path: m.path }) })) },
     });
   }
   const ring = owner ? deps.ring() : [];
@@ -108,7 +118,7 @@ export async function dispatchImTurn(turn: ImTurn, deps: TurnDeps): Promise<void
     route: { agentId: route.agentId, accountId: deps.accountId, routeSessionKey: route.sessionKey },
     reply: { to, originatingTo: to },
     message: { rawBody: body, body, bodyForAgent: body, commandBody: body },
-    ...(files.length > 0 ? { media: files.map((m) => ({ path: m.path, url: m.path, contentType: m.contentType, kind: m.kind, messageId })) } : {}),
+    ...(attached.length > 0 ? { media: attached.map((m) => ({ path: m.path, url: m.path, contentType: m.contentType, kind: m.kind, messageId })) } : {}),
     access: { commands: { authorized: owner && !turn.replayed } },
     supplemental: { untrustedContext: untrusted },
     channelContext: { sender: { id: turn.from }, chat: { id: peerId, accountId: deps.accountId, kind: 'im' } },

@@ -93,5 +93,6 @@ export function createRefusals(p: {
   };
 }
 
-export type TurnMedia = { path: string; contentType: string; kind: 'image' | 'document'; name: string; bytes: number; via: Exclude<TransferKind, 'send-file-out'> };
+// attach false: no media fact, the agent gets the saved path in the text of the turn.
+export type TurnMedia = { path: string; contentType: string; kind: 'image' | 'document'; name: string; bytes: number; via: Exclude<TransferKind, 'send-file-out'>; attach: boolean };
 export type MediaEvent = { from: string; fromDisplay: string; text: string; media: TurnMedia[] };

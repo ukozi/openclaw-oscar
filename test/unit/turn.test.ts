@@ -215,8 +215,8 @@ describe('delivery', () => {
 });
 
 describe('pictures and files', () => {
-  const cat: TurnMedia = { path: '/media/inbound/cat.png', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: 12, via: 'direct-im' };
-  const notes: TurnMedia = { path: '/media/inbound/notes.md', contentType: 'text/markdown', kind: 'document', name: 'notes.md', bytes: 25, via: 'send-file' };
+  const cat: TurnMedia = { path: '/media/inbound/cat.png', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: 12, via: 'direct-im', attach: true };
+  const notes: TurnMedia = { path: '/media/inbound/notes.md', contentType: 'text/markdown', kind: 'document', name: 'notes.md', bytes: 25, via: 'send-file', attach: true };
   const built = () => sdk.built[0] as { media?: unknown };
 
   it('passes each file to the agent as a media fact with path, url, contentType, kind and messageId', async () => {
@@ -265,5 +265,62 @@ describe('pictures and files', () => {
     expect(built().media).toBeUndefined();
     expect(sdk.inbound[0]?.ctx.MediaPaths).toBeUndefined();
     expect(entries().some((e) => e.type === 'oscar_files')).toBe(false);
+  });
+
+  describe('a file that is saved and not attached', () => {
+    const zipPath = '/fake/state/media/inbound/media-2';
+    const zip: TurnMedia = { path: zipPath, contentType: 'application/zip', kind: 'document', name: 'site.zip', bytes: 40_000_000, via: 'send-file', attach: false };
+    const line = `[file saved, not attached: ${zipPath} (site.zip, application/zip, 40000000 bytes)]`;
+    const bodies = () => {
+      const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
+      return [...['Body', 'RawBody', 'BodyForAgent', 'CommandBody'].map((field) => ctx[field]), (sdk.inbound[0]?.input as { rawText?: unknown }).rawText];
+    };
+
+    it('is no media fact, and the attached file beside it still is', async () => {
+      await dispatchImTurn(turn({ text: 'here you go', media: [cat, zip] }), deps());
+      expect(built().media).toEqual([{ path: '/media/inbound/cat.png', url: '/media/inbound/cat.png', contentType: 'image/png', kind: 'image', messageId: 'alice:7' }]);
+      const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
+      expect(ctx.MediaPath).toBe('/media/inbound/cat.png');
+      expect(ctx.MediaPaths).toEqual(['/media/inbound/cat.png']);
+      expect(ctx.MediaTypes).toEqual(['image/png']);
+    });
+
+    it('is listed in the untrusted context with its path', async () => {
+      await dispatchImTurn(turn({ text: 'here you go', media: [cat, zip] }), deps());
+      expect(entries().find((e) => e.type === 'oscar_files')?.payload).toEqual({ files: [
+        { name: 'cat.png', contentType: 'image/png', bytes: 12, via: 'direct-im' },
+        { name: 'site.zip', contentType: 'application/zip', bytes: 40_000_000, via: 'send-file', path: zipPath },
+      ] });
+    });
+
+    it("has its own line after the sender's text", async () => {
+      await dispatchImTurn(turn({ text: 'here you go', media: [cat, zip] }), deps());
+      expect(bodies()).toEqual(Array(5).fill(`here you go\n${line}`));
+    });
+
+    it.each(['', ' \n'])('is the whole body of a turn with no text and no other file: %j', async (text) => {
+      await dispatchImTurn(turn({ text, media: [zip] }), deps());
+      expect(bodies()).toEqual(Array(5).fill(line));
+      expect('media' in built()).toBe(false);
+      const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
+      expect(ctx.MediaPath).toBeUndefined();
+      expect(ctx.MediaPaths).toBeUndefined();
+    });
+
+    it('comes after the placeholder that counts the attached files only', async () => {
+      await dispatchImTurn(turn({ text: '', media: [cat, zip] }), deps());
+      expect(bodies()).toEqual(Array(5).fill(`<media:image>\n${line}`));
+    });
+
+    it('gets one line for each such file, in order', async () => {
+      const tar: TurnMedia = { ...zip, path: '/fake/state/media/inbound/media-3', contentType: 'application/octet-stream', name: 'old.tar', bytes: 7 };
+      await dispatchImTurn(turn({ text: 'two', media: [zip, cat, tar] }), deps());
+      expect(bodies()[0]).toBe(`two\n${line}\n[file saved, not attached: /fake/state/media/inbound/media-3 (old.tar, application/octet-stream, 7 bytes)]`);
+    });
+
+    it('cannot close the bracket or start a line with its name', async () => {
+      await dispatchImTurn(turn({ text: '', media: [{ ...zip, name: 'a]\nb\r .zip' }] }), deps());
+      expect(bodies()[0]).toBe(`[file saved, not attached: ${zipPath} (ab.zip, application/zip, 40000000 bytes)]`);
+    });
   });
 });

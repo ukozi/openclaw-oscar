@@ -321,7 +321,7 @@ export function createDirectImIntake(
         const name = baseName(picture.name);
         try {
           const saved = await deps.save({ bytes: picture.bytes, contentType: found.contentType, name, maxBytes });
-          media.push({ path: saved.path, contentType: found.contentType, kind: 'image', name, bytes: picture.bytes.byteLength, via: 'direct-im' });
+          media.push({ path: saved.path, contentType: found.contentType, kind: 'image', name, bytes: picture.bytes.byteLength, via: 'direct-im', attach: true });
         } catch (err) {
           deps.log.warn('a Direct IM picture was not saved', { from: s.peer, error: errText(err) });
         }

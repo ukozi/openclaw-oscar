@@ -82,7 +82,7 @@ export function createSendFileIntake(
       if (stopped) return;
       try {
         const saved = await deps.save({ bytes: file.bytes, contentType: file.contentType, name: file.name, maxBytes: t.maxBytes });
-        media.push({ path: saved.path, contentType: file.contentType, kind: file.kind, name: file.name, bytes: file.bytes.byteLength, via: 'send-file' });
+        media.push({ path: saved.path, contentType: file.contentType, kind: file.kind, name: file.name, bytes: file.bytes.byteLength, via: 'send-file', attach: true });
       } catch (err) {
         deps.log.warn('a received file was not saved', { from: t.peer, error: errText(err) });
       }

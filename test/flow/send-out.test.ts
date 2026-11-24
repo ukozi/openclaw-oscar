@@ -159,7 +159,7 @@ describe('sending from the session', () => {
         from: 'alice',
         fromDisplay: 'alice',
         text: 'thanks',
-        media: [{ path: '/media/inbound/back.gif', contentType: 'image/gif', kind: 'image', name: 'back.gif', bytes: GIF.byteLength, via: 'direct-im' }],
+        media: [{ path: '/media/inbound/back.gif', contentType: 'image/gif', kind: 'image', name: 'back.gif', bytes: GIF.byteLength, via: 'direct-im', attach: true }],
       },
     ]);
     expect(refused).toEqual([]);

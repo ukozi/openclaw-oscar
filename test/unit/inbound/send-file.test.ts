@@ -136,7 +136,7 @@ describe('Send File intake', () => {
         from: 'alice',
         fromDisplay: 'Alice',
         text: '',
-        media: [{ path: '/media/inbound/1', contentType: 'text/plain', kind: 'document', name: 'list.txt', bytes: NOTES.byteLength, via: 'send-file' }],
+        media: [{ path: '/media/inbound/1', contentType: 'text/plain', kind: 'document', name: 'list.txt', bytes: NOTES.byteLength, via: 'send-file', attach: true }],
       },
     ]);
     expect(s.refused).toEqual([]);

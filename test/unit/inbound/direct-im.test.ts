@@ -140,7 +140,7 @@ describe('Direct IM intake', () => {
         from: 'alice',
         fromDisplay: 'Alice',
         text: 'look at this',
-        media: [{ path: '/media/inbound/1', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: PNG.byteLength, via: 'direct-im' }],
+        media: [{ path: '/media/inbound/1', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: PNG.byteLength, via: 'direct-im', attach: true }],
       },
     ]);
     expect(s.refused).toEqual([]);
@@ -837,7 +837,7 @@ describe('Direct IM intake, sending', () => {
         from: 'alice',
         fromDisplay: 'Alice',
         text: 'and this one',
-        media: [{ path: '/media/inbound/1', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: PNG.byteLength, via: 'direct-im' }],
+        media: [{ path: '/media/inbound/1', contentType: 'image/png', kind: 'image', name: 'cat.png', bytes: PNG.byteLength, via: 'direct-im', attach: true }],
       },
     ]);
     await s.message(OUT, { pictures: [{ name: 'words.png', bytes: TEXT }] });

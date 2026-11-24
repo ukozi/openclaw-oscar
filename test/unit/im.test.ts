@@ -362,7 +362,7 @@ describe('ingress call', () => {
 
 describe('pictures and files', () => {
   const picture = (name: string, patch: Partial<TurnMedia> = {}): TurnMedia => ({
-    path: `/media/inbound/${name}`, contentType: 'image/png', kind: 'image', name, bytes: 12, via: 'direct-im', ...patch,
+    path: `/media/inbound/${name}`, contentType: 'image/png', kind: 'image', name, bytes: 12, via: 'direct-im', attach: true, ...patch,
   });
   const files = (from: string, text: string, media: TurnMedia[]): MediaEvent => ({ from, fromDisplay: from, text, media });
 
