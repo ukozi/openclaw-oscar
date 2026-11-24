@@ -5,7 +5,14 @@ import { normalizeName } from '../names.js';
 import type { Logger } from '../oscar/index.js';
 import { roleOf } from '../policy.js';
 
-export const FILES_LIMITS = { perOffer: 3, perSend: 3, active: 4, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, refusalCooldownMs: 60_000, textChars: 8000 };
+export const FILES_LIMITS = {
+  perOffer: 3, perSend: 3, active: 4, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, minBytesPerSecond: 262_144, refusalCooldownMs: 60_000, textChars: 8000,
+};
+
+// An offer has the time its total needs at the slowest rate, and never less than transferMs.
+export function deadlineMs(totalBytes: number): number {
+  return Math.max(FILES_LIMITS.transferMs, Math.ceil(totalBytes / FILES_LIMITS.minBytesPerSecond) * 1000);
+}
 
 export type Refusal = 'too-large' | 'wrong-type' | 'too-many' | 'busy' | 'busy-others' | 'damaged';
 // silent: the bot itself, a teammate bot, or a listed person the host does not admit.

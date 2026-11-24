@@ -14,7 +14,7 @@ import type { IntakeDeps } from './inbound/direct-im.js';
 import { attachRooms } from './inbound/home.js';
 import { addImControlHandler, admitSender, createImHandler } from './inbound/im.js';
 import { Slots, createRefusals, offerRule } from './inbound/media-gate.js';
-import { saveInbound } from './inbound/media-store.js';
+import { openInbound, removeInbound, saveInbound } from './inbound/media-store.js';
 import { recordRoomLine, roomSink } from './inbound/room.js';
 import { createSendFileIntake } from './inbound/send-file.js';
 import { dispatchImTurn, dispatchRoomTurn } from './inbound/turn.js';
@@ -211,6 +211,8 @@ export async function startAccount(ctx: ChannelGatewayContext<ResolvedAccount>):
     self, getCfg, now, timers, log, slots: new Slots(),
     admit: (from, policy) => admitSender(accountId, from, policy),
     save: saveInbound,
+    open: openInbound,
+    remove: removeInbound,
     deliver: (ev) => im.onMedia(ev),
     refuse: createRefusals({
       getCfg, now, log,

@@ -1,23 +1,29 @@
-import { readPolicy, smallLimit } from '../config.js';
+import { SMALL_FILE_BYTES, fileLimit, readPolicy, smallLimit } from '../config.js';
 import type { RootPolicy } from '../config.js';
 import { normalizeName } from '../names.js';
 import type { FileOfferEvent, FileSink, FileWriter, IncomingFile, OscarSession, TransferEvent, TransferFailure } from '../oscar/index.js';
+import { isOwner } from '../policy.js';
 import type { IntakeDeps } from './direct-im.js';
-import { FILES_LIMITS, senderGate } from './media-gate.js';
+import { FILES_LIMITS, deadlineMs, senderGate } from './media-gate.js';
 import type { GateResult, Refusal, TurnMedia } from './media-gate.js';
-import { baseName, sniff } from './sniff.js';
+import type { InboundWriter } from './media-store.js';
+import { baseName, createSniffer, textType } from './sniff.js';
 
 type Timer = ReturnType<typeof setTimeout>;
-type Kept = { name: string; bytes: Uint8Array; contentType: string; kind: 'image' | 'document' };
+type Kept = Omit<TurnMedia, 'via'>;
 type Live = {
   id: string;
   peer: string;
   display: string;
+  owner: boolean;
+  // Whether a file that is not a picture, a PDF or text is kept.
+  anyType: boolean;
   maxBytes: number;
   begun: number;
   kept: Kept[];
   refusals: Set<Refusal>;
   over: boolean;
+  writer?: InboundWriter;
   stall?: Timer;
   deadline?: Timer;
 };
@@ -30,9 +36,11 @@ function errText(err: unknown): string {
 
 export function createSendFileIntake(
   session: Pick<OscarSession, 'on' | 'acceptFileOffer' | 'declineFileOffer' | 'cancelTransfer'>,
-  deps: IntakeDeps,
+  deps: Omit<IntakeDeps, 'save'>,
 ): { stop(): void; idle(): Promise<void> } {
   const live = new Map<string, Live>();
+  // Transfers that ended and whose files are not handed over yet.
+  const ended = new Set<Live>();
   let stopped = false;
   let tail: Promise<void> = Promise.resolve();
 
@@ -57,40 +65,63 @@ export function createSendFileIntake(
     }
   };
 
+  const refuse = (to: string, why: Refusal, maxBytes: number): void => {
+    if (why === 'too-large') deps.refuse(to, why, maxBytes);
+    else deps.refuse(to, why);
+  };
+
+  // Only paths the store returned for a file that was not handed over.
+  const discard = async (paths: string[]): Promise<void> => {
+    for (const path of paths) {
+      try {
+        await deps.remove(path);
+      } catch (err) {
+        deps.log.warn('a saved file was not removed', { path, error: errText(err) });
+      }
+    }
+  };
+
   const end = (id: string): Live | undefined => {
     const t = live.get(id);
     if (!t) return undefined;
     live.delete(id);
+    ended.add(t);
     t.over = true;
     if (t.stall !== undefined) deps.timers.clearTimeout(t.stall);
     if (t.deadline !== undefined) deps.timers.clearTimeout(t.deadline);
     deps.slots.release(t.peer, 'send-file');
+    // The store drops the file that was half written.
+    const half = t.writer;
+    t.writer = undefined;
+    half?.cancel().catch(() => {});
     return t;
   };
 
   // The files that came whole go to the agent, however the transfer ended.
   const settle = async (t: Live, failure?: TransferFailure): Promise<void> => {
-    const kept = t.kept;
-    t.kept = [];
     const policy = readPolicy(deps.getCfg());
-    if (!policy.files.sendFile || (await gate(t.peer, policy)) !== 'allow') {
+    const allowed = policy.files.sendFile && (await gate(t.peer, policy)) === 'allow';
+    // stop() has taken the files by then.
+    if (stopped) return;
+    ended.delete(t);
+    const kept = t.kept.splice(0);
+    if (!allowed) {
       deps.log.info('dropped the files of a sender who is no longer allowed', { peer: t.peer, files: kept.length });
+      await discard(kept.map((file) => file.path));
       return;
     }
-    const media: TurnMedia[] = [];
-    for (const file of kept) {
-      if (stopped) return;
-      try {
-        const saved = await deps.save({ bytes: file.bytes, contentType: file.contentType, name: file.name, maxBytes: t.maxBytes });
-        media.push({ path: saved.path, contentType: file.contentType, kind: file.kind, name: file.name, bytes: file.bytes.byteLength, via: 'send-file', attach: true });
-      } catch (err) {
-        deps.log.warn('a received file was not saved', { from: t.peer, error: errText(err) });
-      }
-    }
-    if (stopped) return;
+    // Someone who was an owner at the offer and is not one now has an approved person's rules.
+    const demoted = t.owner && !isOwner(t.peer, policy);
+    const maxBytes = demoted ? smallLimit(policy.files) : t.maxBytes;
+    const dropped = demoted ? kept.filter((file) => !file.attach || file.bytes > maxBytes) : [];
+    for (const file of dropped) t.refusals.add(file.bytes > maxBytes ? 'too-large' : 'wrong-type');
     if (failure === 'file-problem') t.refusals.add('damaged');
-    for (const why of t.refusals) deps.refuse(t.peer, why);
+    for (const why of t.refusals) refuse(t.peer, why, maxBytes);
+    const media = kept.filter((file) => !dropped.includes(file)).map((file): TurnMedia => ({ ...file, via: 'send-file' }));
     if (media.length > 0) deps.deliver({ from: t.peer, fromDisplay: t.display, text: '', media });
+    if (dropped.length === 0) return;
+    deps.log.info('dropped the files that needed an owner', { peer: t.peer, files: dropped.length });
+    await discard(dropped.map((file) => file.path));
   };
 
   // The timers do not wait in the queue.
@@ -122,27 +153,85 @@ export function createSendFileIntake(
       if (file.bytes > t.maxBytes) stop('too-large', 'a file over the limit');
       t.begun += 1;
       moved(t);
-      let chunks: Uint8Array[] = [];
+      const sniffer = createSniffer(file.name);
+      // The first bytes wait here until they show the kind.
+      const head: Uint8Array[] = [];
       let got = 0;
+      let out: InboundWriter | undefined;
+      let refused = false;
+      const open = async (): Promise<InboundWriter> => {
+        // With no type the store picks one from the bytes and the name.
+        const contentType = sniffer.early() ?? (t.anyType ? undefined : textType(file.name));
+        const made = deps.open({ ...(contentType !== undefined ? { contentType } : {}), name: file.name, maxBytes: file.bytes });
+        out = made;
+        t.writer = made;
+        for (const chunk of head.splice(0)) await made.write(chunk);
+        return made;
+      };
+      const close = async (): Promise<void> => {
+        head.length = 0;
+        const made = out;
+        out = undefined;
+        if (!made) return;
+        if (t.writer === made) t.writer = undefined;
+        await made.cancel();
+      };
+      // The rest of the file is read and dropped, so the files after it still come.
+      const wrongType = async (): Promise<void> => {
+        refused = true;
+        t.refusals.add('wrong-type');
+        await close();
+      };
+      const stored = async <T>(work: () => Promise<T>): Promise<T> => {
+        try {
+          return await work();
+        } catch (err) {
+          if (!t.over) deps.log.warn('a received file was not saved', { from: t.peer, error: errText(err) });
+          throw err;
+        }
+      };
       return {
         write: async (chunk) => {
           if (t.over) throw new Error('the transfer ended');
           got += chunk.byteLength;
           if (got > file.bytes) stop('damaged', 'more bytes than the file named');
-          chunks.push(chunk.slice());
+          if (!refused) {
+            sniffer.push(chunk);
+            const made = out;
+            if (!t.anyType && sniffer.isOther()) await wrongType();
+            else if (made) await stored(() => made.write(chunk));
+            else if (sniffer.ready()) {
+              head.push(chunk);
+              await stored(open);
+            } else head.push(chunk.slice());
+          }
           moved(t);
         },
         finish: async () => {
           if (t.over) throw new Error('the transfer ended');
-          const bytes = Buffer.concat(chunks);
-          chunks = [];
-          const found = sniff(bytes, file.name);
-          if (found.kind === 'other') t.refusals.add('wrong-type');
-          else t.kept.push({ name: baseName(file.name), bytes, contentType: found.contentType, kind: found.kind === 'image' ? 'image' : 'document' });
+          if (refused) return;
+          const found = sniffer.end();
+          if (got === 0 || (found.kind === 'other' && !t.anyType)) {
+            await wrongType();
+            return;
+          }
+          const saved = await stored(async () => (out ?? (await open())).finish());
+          out = undefined;
+          t.writer = undefined;
+          if (t.over) {
+            await discard([saved.path]);
+            throw new Error('the transfer ended');
+          }
+          t.kept.push({
+            path: saved.path,
+            contentType: found.kind === 'other' ? (saved.contentType ?? 'application/octet-stream') : found.contentType,
+            kind: found.kind === 'image' ? 'image' : 'document',
+            name: baseName(file.name),
+            bytes: file.bytes,
+            attach: found.kind !== 'other' && file.bytes <= SMALL_FILE_BYTES,
+          });
         },
-        abort: async () => {
-          chunks = [];
-        },
+        abort: close,
       };
     },
   });
@@ -167,12 +256,13 @@ export function createSendFileIntake(
       await decline(ev.id);
       return;
     }
-    const maxBytes = smallLimit(policy.files);
+    const owner = isOwner(from, policy);
+    const maxBytes = fileLimit(policy.files, owner);
     const refusal: Refusal | undefined =
       ev.folder || ev.count > FILES_LIMITS.perOffer ? 'too-many' : ev.totalBytes > Math.max(1, ev.count) * maxBytes ? 'too-large' : undefined;
     if (refusal !== undefined) {
       await decline(ev.id);
-      deps.refuse(from, refusal);
+      refuse(from, refusal, maxBytes);
       return;
     }
     const slot = deps.slots.take(from, 'send-file');
@@ -181,15 +271,17 @@ export function createSendFileIntake(
       deps.refuse(from, slot);
       return;
     }
-    const t: Live = { id: ev.id, peer: from, display: ev.fromDisplay, maxBytes, begun: 0, kept: [], refusals: new Set(), over: false };
+    const t: Live = {
+      id: ev.id, peer: from, display: ev.fromDisplay, owner, anyType: owner && policy.files.anyType, maxBytes, begun: 0, kept: [], refusals: new Set(), over: false,
+    };
     live.set(ev.id, t);
     moved(t);
-    t.deadline = deps.timers.setTimeout(() => expire(ev.id, 'took too long'), FILES_LIMITS.transferMs);
+    t.deadline = deps.timers.setTimeout(() => expire(ev.id, 'took too long'), deadlineMs(ev.totalBytes));
     try {
       await session.acceptFileOffer(ev.id, sinkFor(t));
     } catch (err) {
-      end(ev.id);
       deps.log.warn('a file offer was not accepted', { from, error: errText(err) });
+      if (end(ev.id)) await settle(t);
     }
   };
 
@@ -214,10 +306,12 @@ export function createSendFileIntake(
     stop(): void {
       stopped = true;
       for (const off of offs) off();
-      for (const id of [...live.keys()]) {
-        const t = end(id);
-        if (t) t.kept = [];
-      }
+      for (const id of [...live.keys()]) end(id);
+      const paths = [...ended].flatMap((t) => t.kept.splice(0).map((file) => file.path));
+      ended.clear();
+      if (paths.length === 0) return;
+      deps.log.info('removing the files that were not handed over', { files: paths.length });
+      tail = tail.then(() => discard(paths));
     },
     idle: () => tail,
   };

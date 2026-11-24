@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { copy } from '../../../src/copy.js';
-import { FILES_LIMITS, Slots, createRefusals, offerRule, senderGate } from '../../../src/inbound/media-gate.js';
+import { FILES_LIMITS, Slots, createRefusals, deadlineMs, offerRule, senderGate } from '../../../src/inbound/media-gate.js';
 import { policyFixture } from '../rooms-fixtures.js';
 
 const yes = async (): Promise<boolean> => true;
@@ -44,6 +44,23 @@ describe('senderGate', () => {
     };
     await senderGate({ from: 'mallory', self: 'BotOne', policy: policyFixture(), admit });
     expect(asked).toBe(0);
+  });
+});
+
+describe('deadlineMs', () => {
+  const MB = 1024 * 1024;
+
+  it('is fifteen minutes for an offer that needs less at the slowest rate', () => {
+    expect(deadlineMs(0)).toBe(900_000);
+    expect(deadlineMs(200 * MB)).toBe(900_000);
+    expect(deadlineMs(225 * MB)).toBe(FILES_LIMITS.transferMs);
+  });
+
+  it('grows with the size of a larger offer', () => {
+    expect(FILES_LIMITS.minBytesPerSecond).toBe(262_144);
+    expect(deadlineMs(225 * MB + 1)).toBe(901_000);
+    expect(deadlineMs(1536 * MB)).toBe(6_144_000);
+    expect(deadlineMs(2047 * MB)).toBe(8_188_000);
   });
 });
 

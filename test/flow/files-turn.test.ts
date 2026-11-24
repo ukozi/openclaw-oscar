@@ -23,6 +23,8 @@ import type { Flow } from './helpers.js';
 
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4);
 const NOTES = new TextEncoder().encode('# Notes\n\nBring the cake.\n');
+const SCRIPT = new TextEncoder().encode('#!/bin/sh\necho hello from a script that is long enough\n');
+const ZIP = Uint8Array.from({ length: 2004 }, (_, i) => [0x50, 0x4b, 0x03, 0x04][i] ?? (i * 37) % 256);
 const deny = ['group:runtime', 'group:fs', 'group:automation', 'group:nodes', 'sessions_spawn'];
 
 type Entry = { type?: string; payload: Record<string, unknown> };
@@ -68,7 +70,7 @@ describe('pictures and files reach the agent', () => {
     expect(imTexts(bob)[0]).toMatchObject({ from: 'botone', text: 'I read your notes' });
 
     expect(sdk.media).toHaveLength(1);
-    expect(sdk.media[0]).toMatchObject({ contentType: 'text/markdown', subdir: 'inbound', originalFilename: 'notes.md' });
+    expect(sdk.media[0]).toMatchObject({ contentType: 'text/markdown', subdir: 'inbound', originalFilename: 'notes.md', maxBytes: NOTES.length });
     expect(new Uint8Array(sdk.media[0]?.buffer ?? [])).toEqual(NOTES);
     const path = sdk.media[0]?.path;
     const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
@@ -86,6 +88,41 @@ describe('pictures and files reach the agent', () => {
     expect((await bob.offerFile('botone', 'README', NOTES)).outcome).toBe('done');
     await waitFor(() => imTexts(bob).length === 1, 8000, 'the reply to bob');
     expect(sdk.inbound[0]?.ctx).toMatchObject({ MediaTypes: ['text/plain'] });
+  });
+
+  it("an owner's file of another kind is saved and the agent gets its path, with files.anyType on", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true, anyType: true } } });
+    sdk.agent = () => [{ text: 'I have it' }];
+    const alice = flow.peer('alice');
+    expect((await alice.offerFile('botone', 'site.zip', ZIP)).outcome).toBe('done');
+    await waitFor(() => imTexts(alice).length === 1, 8000, 'the reply to alice');
+    expect(imTexts(alice)[0]).toMatchObject({ from: 'botone', text: 'I have it' });
+
+    expect(sdk.media).toHaveLength(1);
+    expect(sdk.media[0]).toMatchObject({ subdir: 'inbound', originalFilename: 'site.zip', maxBytes: ZIP.length });
+    expect(sdk.media[0]?.contentType).toBeUndefined();
+    expect(new Uint8Array(sdk.media[0]?.buffer ?? [])).toEqual(ZIP);
+    const path = sdk.media[0]?.path;
+    expect(sdk.inbound).toHaveLength(1);
+    const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
+    expect(ctx).toMatchObject({
+      Body: `[file saved, not attached: ${path} (site.zip, application/octet-stream, ${ZIP.length} bytes)]`, SenderId: 'alice', CommandAuthorized: true,
+    });
+    for (const key of ['MediaPath', 'MediaUrl', 'MediaType', 'MediaPaths', 'MediaUrls', 'MediaTypes']) expect(ctx[key]).toBeUndefined();
+    expect(sdk.built[0]).not.toHaveProperty('media');
+    expect(filesEntry(ctx)?.payload).toEqual({ files: [{ name: 'site.zip', contentType: 'application/octet-stream', bytes: ZIP.length, via: 'send-file', path }] });
+  });
+
+  it("an approved person's script that is all text is saved as plain text, with files.anyType on", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true, anyType: true } } });
+    sdk.agent = () => [{ text: 'ok' }];
+    const bob = flow.peer('bob');
+    expect((await bob.offerFile('botone', 'run.sh', SCRIPT)).outcome).toBe('done');
+    await waitFor(() => imTexts(bob).length === 1, 8000, 'the reply to bob');
+    expect(sdk.media).toHaveLength(1);
+    expect(sdk.media[0]).toMatchObject({ contentType: 'text/plain', originalFilename: 'run.sh' });
+    const path = sdk.media[0]?.path;
+    expect(sdk.inbound[0]?.ctx).toMatchObject({ Body: '<media:document>', MediaPaths: [path], MediaTypes: ['text/plain'] });
   });
 
   it("a stranger's picture and file reach nobody", async () => {
@@ -118,6 +155,54 @@ describe('refused files', () => {
     expect(imTexts(bob)[0]).toMatchObject({ from: 'botone', text: copy.fileRefused('too-large', 1) });
     expect(copy.fileRefused('too-large', 1)).toContain('1 MB');
     expect(flow.server.relayed()).toEqual([]);
+    expect(sdk.media).toEqual([]);
+    expect(sdk.inbound).toEqual([]);
+  });
+
+  it("an owner's file over files.maxMb is declined and the line names that limit", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true, anyType: true, maxMb: 1 } } });
+    const alice = flow.peer('alice');
+    expect((await alice.offerFile('botone', 'big.txt', new Uint8Array(2 * 1024 * 1024).fill(0x61))).outcome).toBe('declined');
+    await waitFor(() => imTexts(alice).length === 1, 8000, 'the refusal to alice');
+    expect(imTexts(alice)[0]).toMatchObject({ from: 'botone', text: copy.fileRefused('too-large', 1) });
+    expect(sdk.media).toEqual([]);
+    expect(sdk.inbound).toEqual([]);
+  });
+
+  it("an approved person's file of another kind is read to its end and dropped, with files.anyType on", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true, anyType: true } } });
+    const bob = flow.peer('bob');
+    expect((await bob.offerFile('botone', 'site.zip', ZIP)).outcome).toBe('done');
+    await waitFor(() => imTexts(bob).length === 1, 8000, 'the refusal to bob');
+    expect(imTexts(bob)[0]).toMatchObject({ from: 'botone', text: copy.fileRefused('wrong-type', 10) });
+    expect(sdk.media).toEqual([]);
+    expect(sdk.mediaStreams).toEqual([]);
+    expect(sdk.inbound).toEqual([]);
+  });
+
+  it("an owner's file of another kind is dropped the same way while files.anyType is off", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true } } });
+    const alice = flow.peer('alice');
+    expect((await alice.offerFile('botone', 'site.zip', ZIP)).outcome).toBe('done');
+    await waitFor(() => imTexts(alice).length === 1, 8000, 'the refusal to alice');
+    expect(imTexts(alice)[0]).toMatchObject({ from: 'botone', text: copy.fileRefused('wrong-type', 10) });
+    expect(sdk.media).toEqual([]);
+    expect(sdk.inbound).toEqual([]);
+  });
+
+  it('a file that is half written when the account stops is not saved', async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true } } });
+    let release = (): void => {};
+    sdk.mediaStreamGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bob = flow.peer('bob');
+    const sent = bob.offerFile('botone', 'run.sh', SCRIPT).catch(() => undefined);
+    await waitFor(() => sdk.mediaStreams.length === 1, 8000, 'the store to open');
+    await flow.restart();
+    release();
+    await sent;
+    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(sdk.media).toEqual([]);
     expect(sdk.inbound).toEqual([]);
   });
