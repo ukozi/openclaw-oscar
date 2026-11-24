@@ -363,6 +363,25 @@ describe('Send File intake', () => {
     expect(s.refused.at(-1)).toEqual({ to: 'alice', why: 'too-large', maxBytes: 40 * MB });
   });
 
+  it('attaches a text file of exactly 25 MB and not one of a byte more', async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 40 } });
+    const edge = await s.offer('Alice', { id: 'alice-1', name: 'edge.txt', totalBytes: 25 * MB });
+    expect(await s.feed(edge, [{ name: 'edge.txt', bytes: LONG }], 25 * MB)).toBe('ok');
+    await s.transfer(edge, 'alice');
+    const over = await s.offer('Alice', { id: 'alice-2', name: 'over.txt', totalBytes: 25 * MB + 1 });
+    expect(await s.feed(over, [{ name: 'over.txt', bytes: LONG }], 25 * MB + 1)).toBe('ok');
+    await s.transfer(over, 'alice');
+    expect(s.delivered.map((d) => d.media.map((m) => [m.name, m.attach]))).toEqual([[['edge.txt', true]], [['over.txt', false]]]);
+  });
+
+  it("hands over an owner's picture over 25 MB as saved and not attached", async () => {
+    const s = setup({ files: { sendFile: true, maxMb: 40 } });
+    const id = await s.offer('Alice', { name: 'scan.png', totalBytes: 30 * MB });
+    expect(await s.feed(id, [{ name: 'scan.png', bytes: PNG }], 30 * MB)).toBe('ok');
+    await s.transfer(id, 'alice');
+    expect(s.delivered[0]?.media.map((m) => [m.contentType, m.kind, m.bytes, m.attach])).toEqual([['image/png', 'image', 30 * MB, false]]);
+  });
+
   it("hands over an owner's text file over 25 MB as saved and not attached", async () => {
     const s = setup({ files: { sendFile: true, maxMb: 40 } });
     const id = await s.offer('Alice', { name: 'big.txt', totalBytes: 26 * MB });
