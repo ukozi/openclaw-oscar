@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseName, sniff } from '../../../src/inbound/sniff.js';
+import { baseName, createSniffer, sniff, textType } from '../../../src/inbound/sniff.js';
 
 const bytes = (...parts: (string | number[])[]): Uint8Array =>
   Uint8Array.from(parts.flatMap((p) => (typeof p === 'string' ? [...Buffer.from(p, 'latin1')] : p)));
@@ -93,6 +93,134 @@ describe('sniff', () => {
     expect(sniff(bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a]), 'a.png')).toEqual({ kind: 'other' });
     expect(sniff(bytes('RIFF', [4, 0, 0, 0], 'WAVE'), 'a.webp')).toEqual({ kind: 'other' });
     expect(sniff(bmp().slice(0, 20), 'a.bmp')).toEqual({ kind: 'other' });
+  });
+});
+
+describe('textType', () => {
+  it('gives the text type that goes with a name', () => {
+    expect(textType('notes.md')).toBe('text/markdown');
+    expect(textType('docs/table.CSV')).toBe('text/csv');
+    expect(textType('data.json')).toBe('application/json');
+    expect(textType('run.sh')).toBe('text/plain');
+    expect(textType('README')).toBe('text/plain');
+  });
+});
+
+describe('createSniffer', () => {
+  const png = bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 'IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+  const prose = text('The quick brown fox jumps over the lazy dog.\n');
+  const samples: [string, Uint8Array, string][] = [
+    ['a PNG', png, 'a.png'],
+    ['a JPEG', bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16], 'JFIF', [0]), 'a.jpg'],
+    ['a GIF', bytes('GIF89a', [1, 0, 1, 0, 0x80, 0, 0]), 'a.gif'],
+    ['a BMP', bmp(), 'a.bmp'],
+    ['a BMP cut short', bmp().slice(0, 20), 'a.bmp'],
+    ['a WebP', bytes('RIFF', [26, 0, 0, 0], 'WEBPVP8 ', [0, 0, 0, 0]), 'a.webp'],
+    ['a PDF', text('%PDF-1.7\n'), 'a.pdf'],
+    ['Markdown', text('# Plan\n\n- [ ] first\n- [x] second\n'), 'a.md'],
+    ['CSV', text('a,b\n1,2\n'), 'a.csv'],
+    ['text that starts like a BMP', text('BMW parts list, with prices\n'), 'cars'],
+    ['text with a NUL in the middle', bytes('plain text', [0], 'more'), 'a.txt'],
+    ['text with a NUL as the last byte', bytes('plain text and more of it, line two', [0]), 'a.txt'],
+    ['four bytes of 0xff', bytes([0xff, 0xff, 0xff, 0xff]), 'a.bin'],
+    ['an empty file', new Uint8Array(0), 'a.txt'],
+  ];
+  const fed = (name: string, chunks: Uint8Array[]) => {
+    const s = createSniffer(name);
+    for (const c of chunks) s.push(c);
+    return s;
+  };
+
+  it.each(samples)('agrees with sniff on %s, however the bytes are split', (_label, sample, name) => {
+    const want = sniff(sample, name);
+    expect(fed(name, [sample]).end()).toEqual(want);
+    for (let at = 0; at <= sample.length; at++) {
+      expect(fed(name, [sample.slice(0, at), sample.slice(at)]).end()).toEqual(want);
+    }
+    expect(fed(name, Array.from(sample, (b) => Uint8Array.of(b))).end()).toEqual(want);
+  });
+
+  it('gives other for no bytes at all', () => {
+    expect(createSniffer('a.txt').end()).toEqual({ kind: 'other' });
+  });
+
+  it('does not keep a chunk that changes later', () => {
+    const chunk = png.slice();
+    const s = fed('a.png', [chunk]);
+    chunk.fill(0x41);
+    expect(s.end()).toEqual({ kind: 'image', contentType: 'image/png' });
+  });
+
+  it('names an image or a PDF as soon as the first bytes show one', () => {
+    expect(fed('a.png', [png.slice(0, 8)]).early()).toBe('image/png');
+    const slow = fed('a.png', [png.slice(0, 3)]);
+    expect(slow.early()).toBeUndefined();
+    slow.push(png.slice(3, 8));
+    expect(slow.early()).toBe('image/png');
+    expect(fed('a.pdf', [text('%PDF-')]).early()).toBe('application/pdf');
+    const picture = fed('a.bmp', [bmp().slice(0, 25)]);
+    expect(picture.early()).toBeUndefined();
+    picture.push(bmp().slice(25));
+    expect(picture.early()).toBe('image/bmp');
+  });
+
+  it('names nothing early for text', () => {
+    const s = fed('a.txt', [prose]);
+    expect(s.ready()).toBe(true);
+    expect(s.early()).toBeUndefined();
+  });
+
+  it('is ready once 26 bytes have come', () => {
+    const s = fed('a.txt', [prose.slice(0, 25)]);
+    expect(s.ready()).toBe(false);
+    s.push(prose.slice(25, 26));
+    expect(s.ready()).toBe(true);
+    const slow = createSniffer('a.txt');
+    for (let i = 0; i < 25; i++) slow.push(prose.slice(i, i + 1));
+    expect(slow.ready()).toBe(false);
+    slow.push(prose.slice(25, 26));
+    expect(slow.ready()).toBe(true);
+  });
+
+  it('keeps its early answer once it is ready', () => {
+    const s = fed('a.txt', [prose.slice(0, 26)]);
+    s.push(png);
+    expect(s.early()).toBeUndefined();
+    const picture = fed('a.png', [png.slice(0, 26)]);
+    picture.push(prose);
+    expect(picture.early()).toBe('image/png');
+  });
+
+  it('is not other while the bytes are still text', () => {
+    const s = fed('a.txt', [prose]);
+    expect(s.isOther()).toBe(false);
+    s.push(prose);
+    expect(s.isOther()).toBe(false);
+  });
+
+  it('is other after a NUL when the first 26 bytes held no signature', () => {
+    const s = fed('a.txt', [prose]);
+    s.push(Uint8Array.of(0));
+    expect(s.isOther()).toBe(true);
+    s.push(prose);
+    expect(s.isOther()).toBe(true);
+  });
+
+  it('is not other for a PNG that holds a NUL', () => {
+    const s = fed('a.png', [png]);
+    expect(s.ready()).toBe(true);
+    expect(s.isOther()).toBe(false);
+  });
+
+  it('is not other before 26 bytes, while a signature can still come', () => {
+    const s = fed('a.bmp', [bmp().slice(0, 20)]);
+    expect(s.isOther()).toBe(false);
+    s.push(bmp().slice(20));
+    expect(s.isOther()).toBe(false);
+    const binary = fed('a.txt', [bytes('plain', [0], 'text')]);
+    expect(binary.isOther()).toBe(false);
+    binary.push(prose);
+    expect(binary.isOther()).toBe(true);
   });
 });
 
