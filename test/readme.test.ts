@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { configProblems } from '../src/config.js';
+import { FILES_LIMITS } from '../src/inbound/media-gate.js';
 
 const text = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
 const lines = text.split('\n');
@@ -91,8 +92,24 @@ describe('README says what operators must know', () => {
     ['no file over 25 MB goes out', /does not send a folder or a file of more than 25 MB/],
     ['a killed gateway can leave a temporary file', /killed while a file arrives can leave a temporary file in the media folder/],
     ['a transfer ends with the server', /transfer through the relay ends when the server restarts/],
+    ['several offers from one person at once', /can have several Send File offers to the bot running at once/],
+    ['one Direct IM session and one outgoing transfer a person', /Direct IM session and a transfer the bot sends stay at one a person/],
+    ['files are held for one turn', /holds a person's files until 2 seconds after that person's last transfer ended.*one turn with all of them/],
+    ['more files than a turn holds', /at most 10 files a turn, and more go into further turns/],
+    ['a file is removed when the sender changed before the handover', /sender or the settings changed before the file was handed over/],
   ])('%s', (_name, pattern) => {
     expect(flat).toMatch(pattern);
+  });
+
+  it('gives the transfer limits the code has', () => {
+    expect(flat).toContain(`anyone else at most ${FILES_LIMITS.perPerson}.`);
+    expect(flat).toContain(`runs at most ${FILES_LIMITS.active} transfers at once, counting the ones it sends`);
+    expect(flat).toContain(`until ${FILES_LIMITS.quietMs / 1000} seconds after`);
+    expect(flat).toContain(`at most ${FILES_LIMITS.perTurn} files a turn`);
+  });
+
+  it('does not say a person has one transfer at a time', () => {
+    expect(flat).not.toMatch(/one transfer of each kind at a time|at most 4 at once/);
   });
 
   it('does not say the plugin deletes nothing', () => {
