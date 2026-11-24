@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { channelCore, channelInbound, channelIngressRuntime, channelOutbound, routing, sdk } from '../fake/openclaw.js';
+import { channelCore, channelInbound, channelIngressRuntime, channelOutbound, mediaStore, routing, sdk } from '../fake/openclaw.js';
 import { FakeSession } from '../fake/session.js';
 
 type Fn = (...args: unknown[]) => unknown;
@@ -145,6 +145,86 @@ describe('fake sdk', () => {
     seen.length = 0;
     entry.register(api('full'));
     expect(seen).toEqual(['channel', 'runtime', 'full']);
+  });
+});
+
+describe('fake media store', () => {
+  type Saved = { id: string; path: string; size: number; contentType?: string };
+  const save = (stream: AsyncIterable<unknown>, contentType?: string, maxBytes?: number) =>
+    call(mediaStore, 'saveMediaStream')(stream, contentType, 'inbound', maxBytes, 'cat.png') as Promise<Saved>;
+  const turn = () => new Promise<void>((done) => setImmediate(done));
+
+  async function* parts(...chunks: Uint8Array[]): AsyncGenerator<Uint8Array> {
+    for (const chunk of chunks) yield chunk;
+  }
+
+  function gate(): () => void {
+    let open = (): void => {};
+    sdk.mediaStreamGate = new Promise<void>((done) => { open = done; });
+    return open;
+  }
+
+  it('saves a stream like a buffer once the stream ends', async () => {
+    const saved = await save(parts(Uint8Array.of(1, 2), Uint8Array.of(3)), 'image/png', 8);
+    expect(saved).toEqual({ id: 'media-1', path: '/fake/state/media/inbound/media-1', size: 3, contentType: 'image/png' });
+    expect(sdk.media).toHaveLength(1);
+    expect(sdk.media[0]).toMatchObject({ contentType: 'image/png', subdir: 'inbound', maxBytes: 8, originalFilename: 'cat.png', path: saved.path });
+    expect([...(sdk.media[0]?.buffer ?? [])]).toEqual([1, 2, 3]);
+    expect(sdk.mediaStreams).toEqual([{ pulled: 2 }]);
+  });
+
+  it('keeps nothing of a stream that passes the limit, and closes it', async () => {
+    let closed = false;
+    async function* long(): AsyncGenerator<Uint8Array> {
+      try {
+        yield new Uint8Array(3);
+        yield new Uint8Array(2);
+        yield new Uint8Array(1);
+      } finally {
+        closed = true;
+      }
+    }
+    await expect(save(long(), 'image/png', 4)).rejects.toThrow(/exceeds/);
+    expect(sdk.media).toEqual([]);
+    expect(sdk.mediaStreams).toEqual([{ pulled: 2 }]);
+    expect(closed).toBe(true);
+  });
+
+  it('keeps nothing of a stream that throws, and passes the error on', async () => {
+    const broken = new Error('broken');
+    async function* bad(): AsyncGenerator<Uint8Array> {
+      yield Uint8Array.of(1);
+      throw broken;
+    }
+    await expect(save(bad(), 'image/png', 8)).rejects.toBe(broken);
+    expect(sdk.media).toEqual([]);
+  });
+
+  it('waits at the gate before each pull and before it saves', async () => {
+    const pulled = () => sdk.mediaStreams[0]?.pulled;
+    let open = gate();
+    const saving = save(parts(Uint8Array.of(1), Uint8Array.of(2)), 'image/png', 8);
+    await turn();
+    expect(pulled()).toBe(0);
+    for (const want of [1, 2, 2]) {
+      const next = gate();
+      open();
+      open = next;
+      await turn();
+      expect(pulled()).toBe(want);
+      expect(sdk.media).toEqual([]);
+    }
+    open();
+    await saving;
+    expect(sdk.media).toHaveLength(1);
+  });
+
+  it('forgets the streams and the gate on a reset', () => {
+    sdk.mediaStreams.push({ pulled: 1 });
+    gate();
+    sdk.reset();
+    expect(sdk.mediaStreams).toEqual([]);
+    expect(sdk.mediaStreamGate).toBeUndefined();
   });
 });
 

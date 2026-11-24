@@ -71,6 +71,8 @@ export const sdk = {
   built: [] as Rec[],
   sessions: new Set<string>(),
   media: [] as { buffer: Buffer; contentType?: string; subdir?: string; maxBytes?: number; originalFilename?: string; path: string }[],
+  mediaStreams: [] as { pulled: number }[],
+  mediaStreamGate: undefined as Promise<void> | undefined,
   secretFiles: new Map<string, string>(),
   files: new Map<string, { buffer: Buffer; contentType?: string }>(),
   remote: new Map<string, { buffer: Buffer; contentType?: string; fileName?: string }>(),
@@ -106,6 +108,8 @@ export const sdk = {
     sdk.built.length = 0;
     sdk.sessions.clear();
     sdk.media.length = 0;
+    sdk.mediaStreams.length = 0;
+    sdk.mediaStreamGate = undefined;
     sdk.secretFiles.clear();
     sdk.files.clear();
     sdk.remote.clear();
@@ -361,6 +365,25 @@ async function saveMediaBuffer(buffer: Buffer, contentType?: string, subdir?: st
   return { id, path, size: buffer.byteLength, contentType };
 }
 
+// Like the host: nothing is saved before the stream ends, and nothing when it throws or passes the limit.
+async function saveMediaStream(stream: AsyncIterable<unknown>, contentType?: string, subdir?: string, maxBytes?: number, originalFilename?: string): Promise<Rec> {
+  const seen = { pulled: 0 };
+  sdk.mediaStreams.push(seen);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  await sdk.mediaStreamGate;
+  for await (const chunk of stream) {
+    seen.pulled += 1;
+    if (!ArrayBuffer.isView(chunk)) throw new TypeError(`Unsupported media stream chunk: ${typeof chunk}`);
+    size += chunk.byteLength;
+    if (maxBytes !== undefined && size > maxBytes) throw new Error(`Media exceeds ${maxBytes} bytes`);
+    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    await sdk.mediaStreamGate;
+  }
+  await sdk.mediaStreamGate;
+  return saveMediaBuffer(Buffer.concat(chunks, size), contentType, subdir, maxBytes, originalFilename);
+}
+
 export const FAKE_MEDIA_DIR = '/fake/state/media';
 const DEFAULT_ROOTS = [FAKE_MEDIA_DIR, '/fake/state/workspace'];
 
@@ -455,7 +478,7 @@ export const mediaRuntime: Rec = {
   getImageMetadata,
   resizeToJpeg,
 };
-export const mediaStore: Rec = { saveMediaBuffer };
+export const mediaStore: Rec = { saveMediaBuffer, saveMediaStream };
 export const replyPayload: Rec = { resolveOutboundMediaUrls };
 export const channelInbound: Rec = { runChannelInboundEvent, buildChannelInboundEventContext };
 export const routing: Rec = { resolveAgentRoute };

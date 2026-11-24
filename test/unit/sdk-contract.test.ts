@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { loadWebMedia } from 'openclaw/plugin-sdk/web-media';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readPolicy } from '../../src/config.js';
 import { ingressParams } from '../../src/inbound/im.js';
+import { openInbound, removeInbound } from '../../src/inbound/media-store.js';
 import { makeIcon } from '../../src/icon.js';
 import { isOwnIcon } from '../../src/oscar/index.js';
 import { loadOutgoing } from '../../src/sending/load.js';
@@ -166,6 +167,74 @@ describe('real media loader', () => {
     expect(await loadOutgoing({ url: chart, cfg: {}, role: 'owner', maxBytes: MB, host, log: silentLog })).toMatchObject({ ok: true, name: 'chart.png' });
     // Under a linked temporary folder the loader reports a missing file as a path it does not allow.
     expect(['failed', 'not-allowed']).toContain((await load(join(media, 'outbound', 'gone.png'), 'approved') as { why?: string }).why);
+  });
+});
+
+describe('real media store', () => {
+  const inbound = join(getMediaDir(), 'inbound');
+  const listed = (): string[] => (existsSync(inbound) ? readdirSync(inbound).sort() : []);
+  const added = (before: string[]): string[] => listed().filter((name) => !before.includes(name));
+
+  it('publishes a file only when the writer finishes, and removes it on request', async () => {
+    const before = listed();
+    const writer = openInbound({ contentType: 'text/plain', name: 'notes.txt', maxBytes: 16 });
+    await writer.write(Buffer.from('hel'));
+    await writer.write(Buffer.from('lo'));
+    expect(added(before).filter((name) => name.startsWith('notes'))).toEqual([]);
+    const saved = await writer.finish();
+    expect(added(before).map((name) => join(inbound, name))).toEqual([saved.path]);
+    expect(saved.path).toMatch(/notes---[0-9a-f-]+\.txt$/);
+    expect(saved.contentType).toBe('text/plain');
+    expect(readFileSync(saved.path, 'utf8')).toBe('hello');
+    await writer.cancel();
+    expect(existsSync(saved.path)).toBe(true);
+    await removeInbound(saved.path);
+    expect(added(before)).toEqual([]);
+  });
+
+  it('names the type of a file it was given none for', async () => {
+    const writer = openInbound({ name: 'site.zip', maxBytes: 64 });
+    await writer.write(Buffer.concat([Buffer.from('PK\x03\x04', 'latin1'), Buffer.alloc(26)]));
+    const saved = await writer.finish();
+    expect(saved.path).toMatch(/site---[0-9a-f-]+\.zip$/);
+    expect(saved.contentType).toBe('application/zip');
+    await removeInbound(saved.path);
+  });
+
+  it('leaves nothing of a cancelled file, the temp file included', async () => {
+    const before = listed();
+    const writer = openInbound({ contentType: 'text/plain', name: 'notes.txt', maxBytes: 16 });
+    await writer.write(Buffer.from('hel'));
+    await writer.cancel();
+    expect(added(before)).toEqual([]);
+    await expect(writer.finish()).rejects.toThrow();
+    expect(added(before)).toEqual([]);
+  });
+
+  it('leaves nothing of a file that passes its limit', async () => {
+    const before = listed();
+    const writer = openInbound({ contentType: 'text/plain', name: 'notes.txt', maxBytes: 4 });
+    await writer.write(Buffer.from('hel'));
+    await expect(writer.write(Buffer.from('lo'))).rejects.toThrow(/exceeds/i);
+    await writer.cancel();
+    expect(added(before)).toEqual([]);
+  });
+
+  it('leaves a file whole or not at all when it is cancelled while it is published', async () => {
+    const before = listed();
+    for (const wait of [0, 1, 2, 4, 8, 16, 32]) {
+      const writer = openInbound({ contentType: 'text/plain', name: 'notes.txt', maxBytes: 16 });
+      await writer.write(Buffer.from('hello'));
+      const finished = writer.finish().then((saved) => saved.path, () => undefined);
+      for (let i = 0; i < wait; i += 1) await new Promise<void>((done) => setImmediate(done));
+      await writer.cancel();
+      const path = await finished;
+      expect(added(before).map((name) => join(inbound, name)), String(wait)).toEqual(path ? [path] : []);
+      if (path) {
+        expect(readFileSync(path, 'utf8')).toBe('hello');
+        await removeInbound(path);
+      }
+    }
   });
 });
 

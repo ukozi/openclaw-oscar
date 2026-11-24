@@ -1,7 +1,104 @@
-import { saveMediaBuffer } from 'openclaw/plugin-sdk/media-store';
+import { rm } from 'node:fs/promises';
+import { saveMediaBuffer, saveMediaStream } from 'openclaw/plugin-sdk/media-store';
 import { baseName } from './sniff.js';
+
+export type SavedInbound = { path: string; contentType?: string };
+
+export type InboundWriter = {
+  // Resolves when the store has taken the chunk. Rejects when the store failed or the writer was cancelled.
+  write(chunk: Uint8Array): Promise<void>;
+  finish(): Promise<SavedInbound>;
+  // Makes the stream throw, so the store drops its temp file. Safe to call twice and after finish.
+  cancel(): Promise<void>;
+};
+
+type Held = { chunk: Uint8Array; taken: () => void; refused: (err: Error) => void };
+
+const quiet = (): void => {};
 
 export async function saveInbound(p: { bytes: Uint8Array; contentType: string; name: string; maxBytes: number }): Promise<{ path: string }> {
   const saved = await saveMediaBuffer(Buffer.from(p.bytes), p.contentType, 'inbound', p.maxBytes, baseName(p.name));
   return { path: saved.path };
+}
+
+export function openInbound(p: { contentType?: string; name: string; maxBytes: number }): InboundWriter {
+  let held: Held | undefined;
+  let wake = quiet;
+  let ended = false;
+  let failure: Error | undefined;
+  let save: Promise<SavedInbound> | undefined;
+  let result: Promise<SavedInbound> | undefined;
+  let queue: Promise<void> = Promise.resolve();
+
+  const fail = (err: unknown): void => {
+    failure ??= err instanceof Error ? err : new Error(String(err));
+    held?.refused(failure);
+    held = undefined;
+    wake();
+  };
+
+  async function* feed(): AsyncGenerator<Uint8Array> {
+    for (;;) {
+      while (!held && !ended && !failure) await new Promise<void>((next) => { wake = next; });
+      if (failure) throw failure;
+      if (!held) return;
+      const giving = held;
+      yield giving.chunk;
+      // The store asks again only after it wrote the chunk.
+      if (held !== giving) throw failure;
+      held = undefined;
+      giving.taken();
+    }
+  }
+
+  const start = (): Promise<SavedInbound> => {
+    if (!save) {
+      save = saveMediaStream(feed(), p.contentType, 'inbound', p.maxBytes, baseName(p.name));
+      save.catch(fail);
+    }
+    return save;
+  };
+
+  const put = (chunk: Uint8Array): Promise<void> => {
+    if (failure) return Promise.reject(failure);
+    if (ended) return Promise.reject(new Error('The file is already finished'));
+    const taken = new Promise<void>((resolve, reject) => { held = { chunk, taken: resolve, refused: reject }; });
+    wake();
+    void start();
+    return taken;
+  };
+
+  const close = async (): Promise<SavedInbound> => {
+    if (failure) throw failure;
+    ended = true;
+    wake();
+    const saved = await start();
+    // Cancelled too late for the store to drop the file.
+    if (failure) {
+      await removeInbound(saved.path);
+      throw failure;
+    }
+    return { path: saved.path, ...(saved.contentType ? { contentType: saved.contentType } : {}) };
+  };
+
+  return {
+    write(chunk) {
+      const turn = queue.then(() => put(chunk));
+      queue = turn.then(quiet, quiet);
+      return turn;
+    },
+    finish() {
+      result ??= queue.then(close);
+      return result;
+    },
+    async cancel() {
+      fail(new Error('The file was cancelled'));
+      await save?.then(quiet, quiet);
+      await result?.then(quiet, quiet);
+    },
+  };
+}
+
+export async function removeInbound(path: string): Promise<void> {
+  await rm(path, { force: true });
 }
