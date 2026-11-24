@@ -1,4 +1,5 @@
 import { rm, statfs } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { getMediaDir } from 'openclaw/plugin-sdk/media-runtime';
 import { saveMediaBuffer, saveMediaStream } from 'openclaw/plugin-sdk/media-store';
 import { baseName } from './sniff.js';
@@ -29,6 +30,7 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
   let given = 0;
   let failure: Error | undefined;
   let save: ReturnType<typeof saveMediaStream> | undefined;
+  let early: Promise<void> | undefined;
   let result: Promise<SavedInbound> | undefined;
   let queue: Promise<void> = Promise.resolve();
 
@@ -57,7 +59,12 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
   const start = (): ReturnType<typeof saveMediaStream> => {
     if (!save) {
       save = saveMediaStream(feed(), p.contentType, 'inbound', p.maxBytes, baseName(p.name));
-      save.catch(fail);
+      early = save.then(async (saved) => {
+        if (ended) return;
+        // The store saved a file it had not read to the end.
+        fail(new Error('The store saved the file before the file ended'));
+        await removeInbound(saved.path).catch(quiet);
+      }, fail);
     }
     return save;
   };
@@ -97,7 +104,7 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
     },
     async cancel() {
       fail(new Error('The file was cancelled'));
-      await save?.then(quiet, quiet);
+      await early;
       await result?.then(quiet, quiet);
     },
   };
@@ -109,10 +116,15 @@ export async function removeInbound(path: string): Promise<void> {
 
 // The free bytes of the volume the media folder is on. Undefined when they cannot be read.
 export async function freeInbound(): Promise<number | undefined> {
-  try {
-    const stats = await statfs(getMediaDir());
-    return stats.bavail * stats.bsize;
-  } catch {
-    return undefined;
+  const media = getMediaDir();
+  // The host makes the media folder on its first save, so the folder above stands in until then.
+  for (const dir of [media, dirname(media)]) {
+    try {
+      const stats = await statfs(dir);
+      return stats.bavail * stats.bsize;
+    } catch {
+      // try the next one
+    }
   }
+  return undefined;
 }

@@ -74,6 +74,7 @@ export const sdk = {
   mediaStreams: [] as { pulled: number }[],
   mediaStreamGate: undefined as Promise<void> | undefined,
   mediaStreamRerun: false,
+  mediaStreamStopAfter: undefined as number | undefined,
   secretFiles: new Map<string, string>(),
   files: new Map<string, { buffer: Buffer; contentType?: string }>(),
   remote: new Map<string, { buffer: Buffer; contentType?: string; fileName?: string }>(),
@@ -112,6 +113,7 @@ export const sdk = {
     sdk.mediaStreams.length = 0;
     sdk.mediaStreamGate = undefined;
     sdk.mediaStreamRerun = false;
+    sdk.mediaStreamStopAfter = undefined;
     sdk.secretFiles.clear();
     sdk.files.clear();
     sdk.remote.clear();
@@ -381,6 +383,8 @@ async function saveMediaStream(stream: AsyncIterable<unknown>, contentType?: str
       if (maxBytes !== undefined && size > maxBytes) throw new Error(`Media exceeds ${maxBytes} bytes`);
       chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
       await sdk.mediaStreamGate;
+      // Like a host that stops reading and saves what it has.
+      if (seen.pulled === sdk.mediaStreamStopAfter) break;
     }
     return Buffer.concat(chunks, size);
   };

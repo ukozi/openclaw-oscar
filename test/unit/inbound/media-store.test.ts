@@ -256,6 +256,18 @@ describe('openInbound', () => {
     expect(rm).toHaveBeenCalledOnce();
   });
 
+  it('removes the file and rejects the write when the store saves before the file ended', async () => {
+    sdk.mediaStreamStopAfter = 1;
+    const writer = open();
+    const failed = await writer.write(Uint8Array.of(1, 2)).then(() => undefined, (err: unknown) => err);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toMatch(/before the file ended/);
+    await writer.cancel();
+    expect(sdk.media).toHaveLength(1);
+    expect(rm).toHaveBeenCalledExactlyOnceWith(sdk.media[0]?.path, { force: true });
+    await expect(writer.finish()).rejects.toBe(failed);
+  });
+
   it('rejects the pending write with the error of the store', async () => {
     const writer = open(4);
     await writer.write(new Uint8Array(3));
@@ -298,6 +310,15 @@ describe('freeInbound', () => {
 
   it('gives nothing for a media folder that is not there', async () => {
     await expect(freeInbound()).resolves.toBeUndefined();
+  });
+
+  it('reads the folder above when the media folder is not there yet', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'oscar-free-'));
+    media.dir = join(state, 'media');
+    const free = await freeInbound();
+    rmSync(state, { recursive: true, force: true });
+    expect(Number.isSafeInteger(free)).toBe(true);
+    expect(free).toBeGreaterThan(0);
   });
 
   it('gives the free bytes of the volume the media folder is on', async () => {
