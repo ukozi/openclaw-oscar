@@ -25,8 +25,9 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
   let held: Held | undefined;
   let wake = quiet;
   let ended = false;
+  let given = 0;
   let failure: Error | undefined;
-  let save: Promise<SavedInbound> | undefined;
+  let save: ReturnType<typeof saveMediaStream> | undefined;
   let result: Promise<SavedInbound> | undefined;
   let queue: Promise<void> = Promise.resolve();
 
@@ -47,11 +48,12 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
       // The store asks again only after it wrote the chunk.
       if (held !== giving) throw failure;
       held = undefined;
+      given += giving.chunk.byteLength;
       giving.taken();
     }
   }
 
-  const start = (): Promise<SavedInbound> => {
+  const start = (): ReturnType<typeof saveMediaStream> => {
     if (!save) {
       save = saveMediaStream(feed(), p.contentType, 'inbound', p.maxBytes, baseName(p.name));
       save.catch(fail);
@@ -73,7 +75,8 @@ export function openInbound(p: { contentType?: string; name: string; maxBytes: n
     ended = true;
     wake();
     const saved = await start();
-    // Cancelled too late for the store to drop the file.
+    if (!failure && saved.size !== given) failure = new Error(`The store kept ${saved.size} of ${given} bytes`);
+    // Cancelled too late for the store to drop the file, or the file is short.
     if (failure) {
       await removeInbound(saved.path);
       throw failure;

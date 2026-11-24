@@ -73,6 +73,7 @@ export const sdk = {
   media: [] as { buffer: Buffer; contentType?: string; subdir?: string; maxBytes?: number; originalFilename?: string; path: string }[],
   mediaStreams: [] as { pulled: number }[],
   mediaStreamGate: undefined as Promise<void> | undefined,
+  mediaStreamRerun: false,
   secretFiles: new Map<string, string>(),
   files: new Map<string, { buffer: Buffer; contentType?: string }>(),
   remote: new Map<string, { buffer: Buffer; contentType?: string; fileName?: string }>(),
@@ -110,6 +111,7 @@ export const sdk = {
     sdk.media.length = 0;
     sdk.mediaStreams.length = 0;
     sdk.mediaStreamGate = undefined;
+    sdk.mediaStreamRerun = false;
     sdk.secretFiles.clear();
     sdk.files.clear();
     sdk.remote.clear();
@@ -369,19 +371,25 @@ async function saveMediaBuffer(buffer: Buffer, contentType?: string, subdir?: st
 async function saveMediaStream(stream: AsyncIterable<unknown>, contentType?: string, subdir?: string, maxBytes?: number, originalFilename?: string): Promise<Rec> {
   const seen = { pulled: 0 };
   sdk.mediaStreams.push(seen);
-  const chunks: Buffer[] = [];
-  let size = 0;
+  const read = async (): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      seen.pulled += 1;
+      if (!ArrayBuffer.isView(chunk)) throw new TypeError(`Unsupported media stream chunk: ${typeof chunk}`);
+      size += chunk.byteLength;
+      if (maxBytes !== undefined && size > maxBytes) throw new Error(`Media exceeds ${maxBytes} bytes`);
+      chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      await sdk.mediaStreamGate;
+    }
+    return Buffer.concat(chunks, size);
+  };
   await sdk.mediaStreamGate;
-  for await (const chunk of stream) {
-    seen.pulled += 1;
-    if (!ArrayBuffer.isView(chunk)) throw new TypeError(`Unsupported media stream chunk: ${typeof chunk}`);
-    size += chunk.byteLength;
-    if (maxBytes !== undefined && size > maxBytes) throw new Error(`Media exceeds ${maxBytes} bytes`);
-    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-    await sdk.mediaStreamGate;
-  }
+  let buffer = await read();
+  // Like a host that lost its folder and runs again over the stream it has read.
+  if (sdk.mediaStreamRerun) buffer = await read();
   await sdk.mediaStreamGate;
-  return saveMediaBuffer(Buffer.concat(chunks, size), contentType, subdir, maxBytes, originalFilename);
+  return saveMediaBuffer(buffer, contentType, subdir, maxBytes, originalFilename);
 }
 
 export const FAKE_MEDIA_DIR = '/fake/state/media';

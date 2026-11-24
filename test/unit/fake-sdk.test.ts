@@ -219,12 +219,23 @@ describe('fake media store', () => {
     expect(sdk.media).toHaveLength(1);
   });
 
-  it('forgets the streams and the gate on a reset', () => {
+  it('saves an empty file when it runs again over a stream it has read', async () => {
+    sdk.mediaStreamRerun = true;
+    const saved = await save(parts(Uint8Array.of(1, 2), Uint8Array.of(3)), 'image/png', 8);
+    expect(saved).toMatchObject({ path: '/fake/state/media/inbound/media-1', size: 0 });
+    expect(sdk.media).toHaveLength(1);
+    expect(sdk.media[0]?.buffer.byteLength).toBe(0);
+    expect(sdk.mediaStreams).toEqual([{ pulled: 2 }]);
+  });
+
+  it('forgets the streams, the gate and the second run on a reset', () => {
     sdk.mediaStreams.push({ pulled: 1 });
     gate();
+    sdk.mediaStreamRerun = true;
     sdk.reset();
     expect(sdk.mediaStreams).toEqual([]);
     expect(sdk.mediaStreamGate).toBeUndefined();
+    expect(sdk.mediaStreamRerun).toBe(false);
   });
 });
 

@@ -235,6 +235,21 @@ describe('openInbound', () => {
     expect(rm).toHaveBeenCalledExactlyOnceWith(sdk.media[0]?.path, { force: true });
   });
 
+  it('removes the file and rejects when the store kept fewer bytes than it took', async () => {
+    sdk.mediaStreamRerun = true;
+    const writer = open();
+    await writer.write(Uint8Array.of(1, 2));
+    await writer.write(Uint8Array.of(3));
+    const failed = await writer.finish().then(() => undefined, (err: unknown) => err);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toMatch(/0 of 3 bytes/);
+    expect(sdk.mediaStreams).toEqual([{ pulled: 2 }]);
+    expect(rm).toHaveBeenCalledExactlyOnceWith(sdk.media[0]?.path, { force: true });
+    await expect(writer.finish()).rejects.toBe(failed);
+    await writer.cancel();
+    expect(rm).toHaveBeenCalledOnce();
+  });
+
   it('rejects the pending write with the error of the store', async () => {
     const writer = open(4);
     await writer.write(new Uint8Array(3));
