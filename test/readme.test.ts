@@ -80,7 +80,7 @@ describe('README says what operators must know', () => {
     ['more than 25 MB is for an owner over Send File', /above 25 counts only for a file an owner sends the bot over Send File/],
     ['an approved person stays small', /approved person stays at pictures, PDFs and text of at most 25 MB/],
     ['a Direct IM picture stays small', /Direct IM picture stops at 25 MB/],
-    ['the bot sends at most 25 MB', /sends at most 25 MB a file, whatever `files\.maxMb` is/],
+    ['the bot sends at most 25 MB', /file of any kind can go out, up to `files\.maxMb` megabytes and never more than 25\./],
     ['a large offer gets more time', /15 minutes.*256 KB a second.*102 minutes for 1536 MB/],
     ['the free space check', /declines a Send File offer that would leave.*less than 1 GB free/],
     ['a file is written as it arrives', /written to OpenClaw's media folder as it arrives and kept only when it arrived whole/],
@@ -97,6 +97,10 @@ describe('README says what operators must know', () => {
 
   it('does not say the plugin deletes nothing', () => {
     expect(flat).not.toMatch(/deletes nothing/);
+  });
+
+  it('does not say a file goes out up to files.maxMb with no cap', () => {
+    expect(flat).not.toMatch(/can go out, up to `files\.maxMb` megabytes\./);
   });
 
   it('gives both install lines', () => {
