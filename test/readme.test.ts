@@ -93,8 +93,8 @@ describe('README says what operators must know', () => {
     ['a killed gateway can leave a temporary file', /killed while a file arrives can leave a temporary file in the media folder/],
     ['a transfer ends with the server', /transfer through the relay ends when the server restarts/],
     ['several offers from one person at once', /can have several Send File offers to the bot running at once/],
-    ['one Direct IM session and one outgoing transfer a person', /Direct IM session and a transfer the bot sends stay at one a person/],
-    ['files are held for one turn', /holds a person's files until 2 seconds after that person's last transfer ended.*one turn with all of them/],
+    ['one Direct IM session and one outgoing transfer a person', /A person has one Direct IM session, and the bot sends a person one transfer at a time/],
+    ['files are held for one turn', /holds the files a person sends over Send File until 2 seconds after that person's last such transfer ended.*one turn with all of them/],
     ['more files than a turn holds', /at most 10 files a turn, and more go into further turns/],
     ['a file is removed when the sender changed before the handover', /sender or the settings changed before the file was handed over/],
   ])('%s', (_name, pattern) => {

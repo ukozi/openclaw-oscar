@@ -104,7 +104,7 @@ export function createSendFileIntake(
     return t;
   };
 
-  const running = (peer: string): boolean => [...live.values()].some((t) => t.peer === peer);
+  const receiving = (peer: string): boolean => [...live.values()].some((t) => t.peer === peer);
 
   // What only an owner may send.
   const ownerOnly = (files: Kept[], maxBytes: number): Kept[] => files.filter((file) => !file.attach || file.bytes > maxBytes);
@@ -114,7 +114,7 @@ export function createSendFileIntake(
   const handOver = async (peer: string): Promise<void> => {
     const batch = batches.get(peer);
     // A new transfer or a newer wait hands the files over.
-    if (!batch || batch.timer !== undefined || running(peer)) return;
+    if (!batch || batch.timer !== undefined || receiving(peer)) return;
     const policy = readPolicy(deps.getCfg());
     const allowed = policy.files.sendFile && (await gate(peer, policy)) === 'allow';
     // stop() has taken the files by then.
@@ -138,7 +138,7 @@ export function createSendFileIntake(
   // The wait starts when the last transfer of the person is settled.
   const rest = (peer: string): void => {
     const batch = batches.get(peer);
-    if (!batch || running(peer)) return;
+    if (!batch || receiving(peer)) return;
     if (batch.timer !== undefined) deps.timers.clearTimeout(batch.timer);
     batch.timer = deps.timers.setTimeout(() => {
       batch.timer = undefined;
