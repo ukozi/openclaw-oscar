@@ -20,6 +20,7 @@ import { gatewayDeps, oscarPlugin, startAccount, stopAccount } from '../../src/c
 import { RELOAD_NOOP_PREFIXES, resolveAccount } from '../../src/config.js';
 import { copy } from '../../src/copy.js';
 import { IM_TIMING } from '../../src/inbound/im.js';
+import { FILES_LIMITS } from '../../src/inbound/media-gate.js';
 import { getRuntime, resetRuntimeForTests, setRuntime } from '../../src/runtime.js';
 import { FAKE_MEDIA_DIR, sdk } from '../fake/openclaw.js';
 import { FakeSession } from '../fake/session.js';
@@ -50,9 +51,13 @@ beforeEach(() => {
   sessions = [];
   gatewayDeps.createSession = (() => { const s = new FakeSession(); sessions.push(s); return s.asSession(); }) as typeof gatewayDeps.createSession;
   Object.assign(IM_TIMING, { debounceMs: 0, replyCooldownMs: 0 });
+  FILES_LIMITS.quietMs = 0;
   sdk.usePlugin(oscarPlugin);
 });
-afterEach(() => Object.assign(IM_TIMING, { debounceMs: 2000, replyCooldownMs: 2000 }));
+afterEach(() => {
+  Object.assign(IM_TIMING, { debounceMs: 2000, replyCooldownMs: 2000 });
+  FILES_LIMITS.quietMs = 2000;
+});
 
 describe('plugin object', () => {
   it('declares what the spec says', () => {
@@ -500,6 +505,31 @@ describe('pictures and files', () => {
     expect(ctx).toMatchObject({ SenderId: 'bob', CommandAuthorized: false, Body: '<media:document>', MediaTypes: ['text/markdown'] });
     expect(plugin.groups.resolveToolPolicy({ cfg: cfg(), groupId: ctx.ChatId, accountId: 'default', senderId: 'bob' })).toEqual({ deny });
     expect(plugin.groups.resolveToolPolicy({ cfg: cfg(), groupId: ctx.ChatId, accountId: 'default' })).toEqual({ deny });
+    await t.stop();
+  });
+
+  it("starts a turn of ten files and a turn of two for the twelve files of one person's four offers", async () => {
+    const t = await boot({ sendFile: true });
+    sdk.agent = () => [{ text: 'thanks' }];
+    for (let n = 1; n <= 4; n += 1) {
+      t.s.emit('fileOffer', { id: `f${n}`, from: 'bob', fromDisplay: 'Bob', count: 3, totalBytes: 3 * NOTES.byteLength, name: `a${n}.md`, folder: false });
+    }
+    await vi.waitFor(() => expect(t.s.files.map((f) => f.id)).toEqual(['f1', 'f2', 'f3', 'f4']));
+    for (const accepted of t.s.files.slice(0, 4)) {
+      for (const [index, letter] of ['a', 'b', 'c'].entries()) {
+        const writer = await accepted.sink?.begin({ name: `${letter}-${accepted.id}.md`, bytes: NOTES.byteLength, index, count: 3 } as never);
+        await writer?.write(NOTES);
+        await writer?.finish();
+      }
+    }
+    for (const id of ['f1', 'f2', 'f3']) t.s.emit('transfer', { id, peer: 'bob', direction: 'in', state: 'done', index: 2, bytesDone: NOTES.byteLength });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sdk.inbound).toEqual([]);
+    t.s.emit('transfer', { id: 'f4', peer: 'bob', direction: 'in', state: 'done', index: 2, bytesDone: NOTES.byteLength });
+    await vi.waitFor(() => expect(sdk.inbound).toHaveLength(2));
+    expect(sdk.media).toHaveLength(12);
+    expect(sdk.inbound.map((turn) => turn.ctx.MediaPaths)).toEqual([sdk.media.slice(0, 10).map((m) => m.path), sdk.media.slice(10).map((m) => m.path)]);
+    expect(sdk.inbound.map((turn) => turn.ctx.SenderId)).toEqual(['bob', 'bob']);
     await t.stop();
   });
 

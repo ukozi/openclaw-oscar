@@ -127,16 +127,16 @@ export function createImHandler(deps: ImDeps): { onIm(ev: ImEvent): void; onMedi
     const files = ev.media ?? [];
     let burst = bursts.get(ev.from) ?? fresh();
     if (burst.timer) deps.timers.clearTimeout(burst.timer);
-    // A turn holds no more files than one offer.
+    // A turn holds no more files than perTurn.
     const startNew = (): void => {
       bursts.set(ev.from, burst);
       flush(ev.from);
       burst = fresh();
     };
-    if (burst.media.length > 0 && burst.media.length + files.length > FILES_LIMITS.perOffer) startNew();
+    if (burst.media.length > 0 && burst.media.length + files.length > FILES_LIMITS.perTurn) startNew();
     if (ev.media === undefined || ev.text.trim() !== '') burst.texts.push(ev.text);
     for (const file of files) {
-      if (burst.media.length >= FILES_LIMITS.perOffer) startNew();
+      if (burst.media.length >= FILES_LIMITS.perTurn) startNew();
       burst.media.push(file);
     }
     burst.timer = deps.timers.setTimeout(() => flush(ev.from), delay);
@@ -244,7 +244,8 @@ export function createImHandler(deps: ImDeps): { onIm(ev: ImEvent): void; onMedi
     if (stopped) return;
     const from = normalizeName(ev.from);
     deps.contacted?.(from);
-    addToBurst({ from, fromDisplay: ev.fromDisplay, text: ev.text, cookie: 0n, media: ev.media }, Math.max(IM_TIMING.debounceMs, cooldownLeft(from)));
+    const delay = ev.held ? cooldownLeft(from) : Math.max(IM_TIMING.debounceMs, cooldownLeft(from));
+    addToBurst({ from, fromDisplay: ev.fromDisplay, text: ev.text, cookie: 0n, media: ev.media }, delay);
   };
 
   const queue = (step: () => void | Promise<void>): void => {

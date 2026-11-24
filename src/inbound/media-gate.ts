@@ -6,7 +6,7 @@ import type { Logger } from '../oscar/index.js';
 import { roleOf } from '../policy.js';
 
 export const FILES_LIMITS = {
-  perOffer: 3, perSend: 3, active: 16, perPerson: 4, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, minBytesPerSecond: 262_144, spareBytes: 1024 ** 3, refusalCooldownMs: 60_000, textChars: 8000,
+  perOffer: 3, perSend: 3, perTurn: 10, active: 16, perPerson: 4, quietMs: 2000, idleMs: 300_000, stallMs: 180_000, transferMs: 900_000, minBytesPerSecond: 262_144, spareBytes: 1024 ** 3, refusalCooldownMs: 60_000, textChars: 8000,
 };
 
 // An offer has the time its total needs at the slowest rate, and never less than transferMs.
@@ -111,4 +111,5 @@ export function createRefusals(p: {
 
 // attach false: no media fact, the agent gets the saved path in the text of the turn.
 export type TurnMedia = { path: string; contentType: string; kind: 'image' | 'document'; name: string; bytes: number; via: Exclude<TransferKind, 'send-file-out'>; attach: boolean };
-export type MediaEvent = { from: string; fromDisplay: string; text: string; media: TurnMedia[] };
+// held: the intake waited already, so the turn starts with no debounce.
+export type MediaEvent = { from: string; fromDisplay: string; text: string; media: TurnMedia[]; held?: boolean };

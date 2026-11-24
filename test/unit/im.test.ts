@@ -7,6 +7,7 @@ import { IM_TIMING, admitSender, createImHandler, ingressParams, addImControlHan
 import { imMessageId } from '../../src/inbound/turn.js';
 import type { ImTurn } from '../../src/inbound/turn.js';
 import type { ContactAttempt } from '../../src/notice.js';
+import { FILES_LIMITS } from '../../src/inbound/media-gate.js';
 import type { MediaEvent, TurnMedia } from '../../src/inbound/media-gate.js';
 import type { ImEvent } from '../../src/oscar/index.js';
 import { sdk } from '../fake/openclaw.js';
@@ -365,6 +366,8 @@ describe('pictures and files', () => {
     path: `/media/inbound/${name}`, contentType: 'image/png', kind: 'image', name, bytes: 12, via: 'direct-im', attach: true, ...patch,
   });
   const files = (from: string, text: string, media: TurnMedia[]): MediaEvent => ({ from, fromDisplay: from, text, media });
+  const pictures = (count: number, prefix = 'p'): TurnMedia[] => Array.from({ length: count }, (_, i) => picture(`${prefix}${i}.png`));
+  const heldFiles = (from: string, media: TurnMedia[]): MediaEvent => ({ ...files(from, '', media), held: true });
 
   it('folds a picture into the burst of the IMs around it', async () => {
     const t = setup();
@@ -428,44 +431,44 @@ describe('pictures and files', () => {
   it('ends a turn when the next files would take it past the limit', async () => {
     const t = setup();
     for (let i = 0; i < 4; i += 1) {
-      t.handler.onMedia(files('alice', `set ${i}`, [picture(`a${i}.png`), picture(`b${i}.png`)]));
+      t.handler.onMedia(files('alice', `set ${i}`, [picture(`a${i}.png`), picture(`b${i}.png`), picture(`c${i}.png`)]));
       await t.settle(1000);
     }
     await t.settle(2000);
     expect(t.turns.map((turn) => turn.media?.map((m) => m.name))).toEqual([
-      ['a0.png', 'b0.png'], ['a1.png', 'b1.png'], ['a2.png', 'b2.png'], ['a3.png', 'b3.png'],
+      ['a0.png', 'b0.png', 'c0.png', 'a1.png', 'b1.png', 'c1.png', 'a2.png', 'b2.png', 'c2.png'], ['a3.png', 'b3.png', 'c3.png'],
     ]);
-    expect(t.turns.map((turn) => turn.text)).toEqual(['set 0', 'set 1', 'set 2', 'set 3']);
+    expect(t.turns.map((turn) => turn.text)).toEqual(['set 0\nset 1\nset 2', 'set 3']);
   });
 
   it('gives no turn more files than the limit however fast they come', async () => {
     const t = setup();
     t.handler.onIm(t.im('alice', 'here they are'));
-    for (let i = 0; i < 10; i += 1) t.handler.onMedia(files('alice', '', [picture(`p${i}.png`)]));
+    for (let i = 0; i < 25; i += 1) t.handler.onMedia(files('alice', '', [picture(`p${i}.png`)]));
     await t.settle(2000);
-    expect(t.turns.map((turn) => turn.media?.length)).toEqual([3, 3, 3, 1]);
-    expect(t.turns.flatMap((turn) => turn.media ?? []).map((m) => m.name)).toEqual(Array.from({ length: 10 }, (_, i) => `p${i}.png`));
-    expect(t.turns.map((turn) => turn.text)).toEqual(['here they are', '', '', '']);
+    expect(t.turns.map((turn) => turn.media?.length)).toEqual([10, 10, 5]);
+    expect(t.turns.flatMap((turn) => turn.media ?? []).map((m) => m.name)).toEqual(Array.from({ length: 25 }, (_, i) => `p${i}.png`));
+    expect(t.turns.map((turn) => turn.text)).toEqual(['here they are', '', '']);
   });
 
   it('splits one event that holds more files than the limit', async () => {
     const t = setup();
-    t.handler.onMedia(files('alice', 'all of them', Array.from({ length: 7 }, (_, i) => picture(`p${i}.png`))));
+    t.handler.onMedia(files('alice', 'all of them', pictures(23)));
     await t.settle(2000);
-    expect(t.turns.map((turn) => turn.media?.length)).toEqual([3, 3, 1]);
+    expect(t.turns.map((turn) => turn.media?.length)).toEqual([10, 10, 3]);
     expect(t.turns[0]?.text).toBe('all of them');
   });
 
   it('gives each turn of one split event its own message id', async () => {
     const t = setup();
-    t.handler.onMedia(files('alice', 'all of them', Array.from({ length: 7 }, (_, i) => picture(`p${i}.png`))));
+    t.handler.onMedia(files('alice', 'all of them', pictures(23)));
     await t.settle(2000);
     expect(new Set(t.turns.map(imMessageId)).size).toBe(3);
   });
 
   it('gives turns that leave back to back their own message ids', async () => {
     const t = setup();
-    for (let i = 0; i < 10; i += 1) t.handler.onMedia(files('alice', '', [picture(`p${i}.png`)]));
+    for (let i = 0; i < 31; i += 1) t.handler.onMedia(files('alice', '', [picture(`p${i}.png`)]));
     t.handler.onIm(t.im('alice', '/status'));
     await t.settle(2000);
     expect(t.turns).toHaveLength(5);
@@ -484,12 +487,93 @@ describe('pictures and files', () => {
 
   it('lets text join a turn that is full of files', async () => {
     const t = setup();
-    t.handler.onMedia(files('alice', '', [picture('a.png'), picture('b.png'), picture('c.png')]));
+    t.handler.onMedia(files('alice', '', pictures(10)));
     t.handler.onIm(t.im('alice', 'what are these'));
     await t.settle(2000);
     expect(t.turns).toHaveLength(1);
     expect(t.turns[0]).toMatchObject({ text: 'what are these' });
-    expect(t.turns[0]?.media).toHaveLength(3);
+    expect(t.turns[0]?.media).toHaveLength(10);
+  });
+
+  it('gives a turn as many files as the limit of a turn, which is more than one offer holds', async () => {
+    expect(FILES_LIMITS.perTurn).toBe(10);
+    expect(FILES_LIMITS.perOffer).toBe(3);
+    const t = setup();
+    t.handler.onMedia(files('alice', '', pictures(10)));
+    t.handler.onMedia(files('alice', '', [picture('one-more.png')]));
+    await t.settle(2000);
+    expect(t.turns.map((turn) => turn.media?.length)).toEqual([10, 1]);
+  });
+
+  it('starts the turn for files the intake held with no further wait', async () => {
+    const t = setup();
+    t.handler.onMedia(heldFiles('bob', [picture('a.md', { via: 'send-file' }), picture('b.md', { via: 'send-file' })]));
+    await t.settle(0);
+    expect(t.turns).toEqual([
+      { from: 'bob', fromDisplay: 'bob', text: '', cookie: 0n, at: T0, media: [picture('a.md', { via: 'send-file' }), picture('b.md', { via: 'send-file' })] },
+    ]);
+    expect(t.reached).toEqual(['bob']);
+    await t.settle(5000);
+    expect(t.turns).toHaveLength(1);
+  });
+
+  it('still waits the debounce for a Direct IM picture', async () => {
+    const t = setup();
+    t.handler.onMedia(files('alice', '', [picture('cat.png')]));
+    await t.settle(1999);
+    expect(t.turns).toEqual([]);
+    t.handler.onMedia({ ...files('alice', '', [picture('dog.png')]), held: false });
+    await t.settle(1999);
+    expect(t.turns).toEqual([]);
+    await t.settle(1);
+    expect(t.turns.map((turn) => turn.media?.map((m) => m.name))).toEqual([['cat.png', 'dog.png']]);
+  });
+
+  it('puts the text that waits in the burst into the turn of the files the intake held', async () => {
+    const t = setup();
+    t.handler.onIm(t.im('alice', 'two files are coming', { cookie: 5n }));
+    await t.settle(500);
+    expect(t.turns).toEqual([]);
+    t.handler.onMedia(heldFiles('alice', [picture('a.md'), picture('b.md')]));
+    await t.settle(0);
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0]).toMatchObject({ from: 'alice', text: 'two files are coming', cookie: 5n, at: T0 + 500 });
+    expect(t.turns[0]?.media?.map((m) => m.name)).toEqual(['a.md', 'b.md']);
+    await t.settle(5000);
+    expect(t.turns).toHaveLength(1);
+  });
+
+  it('holds the files the intake held until the reply cooldown is over', async () => {
+    const t = setup();
+    t.lastReply.set('alice', T0 - 500);
+    t.handler.onMedia(heldFiles('alice', [picture('a.md')]));
+    await t.settle(1499);
+    expect(t.turns).toEqual([]);
+    await t.settle(1);
+    expect(t.turns).toHaveLength(1);
+  });
+
+  it('gives twelve files the intake held turns of ten and two, in order', async () => {
+    const t = setup();
+    t.handler.onMedia(heldFiles('alice', pictures(12)));
+    await t.settle(0);
+    expect(t.turns.map((turn) => turn.media?.map((m) => m.name))).toEqual([
+      Array.from({ length: 10 }, (_, i) => `p${i}.png`), ['p10.png', 'p11.png'],
+    ]);
+    expect(new Set(t.turns.map(imMessageId)).size).toBe(2);
+  });
+
+  it('keeps the pictures that wait in the burst ahead of the files the intake held', async () => {
+    const t = setup();
+    t.handler.onMedia(files('alice', 'look', pictures(3, 'pic')));
+    await t.settle(100);
+    t.handler.onMedia(heldFiles('alice', pictures(9, 'file')));
+    await t.settle(0);
+    expect(t.turns.map((turn) => turn.media?.map((m) => m.name))).toEqual([
+      ['pic0.png', 'pic1.png', 'pic2.png'],
+      Array.from({ length: 9 }, (_, i) => `file${i}.png`),
+    ]);
+    expect(t.turns.map((turn) => turn.text)).toEqual(['look', '']);
   });
 
   it('drops files that arrive after the stop', async () => {

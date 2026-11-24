@@ -18,7 +18,7 @@ vi.mock('openclaw/plugin-sdk/status-helpers', async () => (await import('../fake
 import { copy } from '../../src/copy.js';
 import { imTexts } from '../fake/kit.js';
 import { sdk } from '../fake/openclaw.js';
-import { icbmsSentTo, startFlow, waitFor } from './helpers.js';
+import { FLOW_QUIET_MS, icbmsSentTo, startFlow, waitFor } from './helpers.js';
 import type { Flow } from './helpers.js';
 
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4);
@@ -141,6 +141,72 @@ describe('pictures and files reach the agent', () => {
     expect(sdk.media).toEqual([]);
     expect(sdk.inbound.map((r) => r.ctx.SenderId)).toEqual(['alice']);
     expect(icbmsSentTo(flow.server, 'botone', 'mallory')).toEqual([]);
+  });
+});
+
+describe("a person's files together", () => {
+  const LIST = new TextEncoder().encode('tea\nmilk\ncake\n');
+  const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const names = (ctx: Record<string, unknown> | undefined): unknown[] =>
+    ((filesEntry(ctx ?? {})?.payload.files ?? []) as { name: string }[]).map((file) => file.name);
+
+  it('two files a person sends one after the other reach the agent in one turn', async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true } } });
+    sdk.agent = (ctx) => [{ text: `I have ${String((ctx.MediaPaths as string[] | undefined)?.length)} files` }];
+    const bob = flow.peer('bob');
+    expect((await bob.offerFile('botone', 'notes.md', NOTES)).outcome).toBe('done');
+    await pause(FLOW_QUIET_MS / 5);
+    expect(sdk.inbound).toEqual([]);
+    expect((await bob.offerFile('botone', 'list.txt', LIST)).outcome).toBe('done');
+    await waitFor(() => imTexts(bob).length === 1, 8000, 'the reply to bob');
+    expect(imTexts(bob)[0]).toMatchObject({ from: 'botone', text: 'I have 2 files' });
+    await pause(2 * FLOW_QUIET_MS);
+    expect(sdk.inbound).toHaveLength(1);
+    const ctx = sdk.inbound[0]?.ctx as Record<string, unknown>;
+    expect(ctx).toMatchObject({ SenderId: 'bob', MediaPaths: sdk.media.map((m) => m.path), MediaTypes: ['text/markdown', 'text/plain'] });
+    expect(names(ctx)).toEqual(['notes.md', 'list.txt']);
+    expect(imTexts(bob)).toHaveLength(1);
+  });
+
+  it('no turn starts while a transfer of the person still runs', async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true } } });
+    sdk.agent = () => [{ text: 'I have them' }];
+    const bob = flow.peer('bob');
+    expect((await bob.offerFile('botone', 'notes.md', NOTES)).outcome).toBe('done');
+    let release = (): void => {};
+    sdk.mediaStreamGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const second = bob.offerFile('botone', 'list.txt', LIST);
+    await waitFor(() => sdk.mediaStreams.length === 2, 8000, 'the store to open for the second file');
+    await pause(3 * FLOW_QUIET_MS);
+    expect(sdk.inbound).toEqual([]);
+    expect(imTexts(bob)).toEqual([]);
+    release();
+    expect((await second).outcome).toBe('done');
+    await waitFor(() => imTexts(bob).length === 1, 8000, 'the reply to bob');
+    expect(sdk.inbound).toHaveLength(1);
+    expect(names(sdk.inbound[0]?.ctx)).toEqual(['notes.md', 'list.txt']);
+  });
+
+  it("one person's files do not wait for another person's transfer", async () => {
+    flow = await startFlow({ server: { relay: true }, sec: { files: { sendFile: true } } });
+    sdk.agent = (ctx) => [{ text: `hello ${String(ctx.SenderId)}` }];
+    const bob = flow.peer('bob');
+    expect((await bob.offerFile('botone', 'notes.md', NOTES)).outcome).toBe('done');
+    let release = (): void => {};
+    sdk.mediaStreamGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const alice = flow.peer('alice');
+    const running = alice.offerFile('botone', 'list.txt', LIST);
+    await waitFor(() => sdk.mediaStreams.length === 2, 8000, "the store to open for alice's file");
+    await waitFor(() => imTexts(bob).length === 1, 8000, 'the reply to bob');
+    expect(sdk.inbound.map((r) => [r.ctx.SenderId, names(r.ctx)])).toEqual([['bob', ['notes.md']]]);
+    release();
+    expect((await running).outcome).toBe('done');
+    await waitFor(() => imTexts(alice).length === 1, 8000, 'the reply to alice');
+    expect(sdk.inbound.map((r) => [r.ctx.SenderId, names(r.ctx)])).toEqual([['bob', ['notes.md']], ['alice', ['list.txt']]]);
   });
 });
 

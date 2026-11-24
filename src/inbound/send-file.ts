@@ -30,6 +30,9 @@ type Live = {
   deadline?: Timer;
 };
 
+// timer: the wait after the person's last transfer.
+type Batch = { display: string; files: Kept[]; timer?: Timer };
+
 const ENDINGS = new Set<TransferEvent['state']>(['done', 'declined', 'cancelled', 'failed']);
 
 function errText(err: unknown): string {
@@ -41,8 +44,10 @@ export function createSendFileIntake(
   deps: Omit<IntakeDeps, 'save'>,
 ): { stop(): void; idle(): Promise<void> } {
   const live = new Map<string, Live>();
-  // Transfers that ended and whose files are not handed over yet.
+  // Transfers that ended and are not settled yet.
   const ended = new Set<Live>();
+  // By person, the files of settled transfers that are not handed over yet, oldest first.
+  const batches = new Map<string, Batch>();
   let stopped = false;
   let tail: Promise<void> = Promise.resolve();
 
@@ -99,7 +104,49 @@ export function createSendFileIntake(
     return t;
   };
 
-  // The files that came whole go to the agent, however the transfer ended.
+  const running = (peer: string): boolean => [...live.values()].some((t) => t.peer === peer);
+
+  // What only an owner may send.
+  const ownerOnly = (files: Kept[], maxBytes: number): Kept[] => files.filter((file) => !file.attach || file.bytes > maxBytes);
+  const whyNot = (file: Kept, maxBytes: number): Refusal => (file.bytes > maxBytes ? 'too-large' : 'wrong-type');
+
+  // The sender is checked once more, because the wait can be long.
+  const handOver = async (peer: string): Promise<void> => {
+    const batch = batches.get(peer);
+    // A new transfer or a newer wait hands the files over.
+    if (!batch || batch.timer !== undefined || running(peer)) return;
+    const policy = readPolicy(deps.getCfg());
+    const allowed = policy.files.sendFile && (await gate(peer, policy)) === 'allow';
+    // stop() has taken the files by then.
+    if (stopped) return;
+    batches.delete(peer);
+    if (!allowed) {
+      deps.log.info('dropped the files of a sender who is no longer allowed', { peer, files: batch.files.length });
+      await discard(batch.files.map((file) => file.path));
+      return;
+    }
+    const maxBytes = smallLimit(policy.files);
+    const dropped = isOwner(peer, policy) ? [] : ownerOnly(batch.files, maxBytes);
+    for (const why of new Set(dropped.map((file) => whyNot(file, maxBytes)))) refuse(peer, why, maxBytes);
+    const media = batch.files.filter((file) => !dropped.includes(file)).map((file): TurnMedia => ({ ...file, via: 'send-file' }));
+    if (media.length > 0) deps.deliver({ from: peer, fromDisplay: batch.display, text: '', media, held: true });
+    if (dropped.length === 0) return;
+    deps.log.info('dropped the files that needed an owner', { peer, files: dropped.length });
+    await discard(dropped.map((file) => file.path));
+  };
+
+  // The wait starts when the last transfer of the person is settled.
+  const rest = (peer: string): void => {
+    const batch = batches.get(peer);
+    if (!batch || running(peer)) return;
+    if (batch.timer !== undefined) deps.timers.clearTimeout(batch.timer);
+    batch.timer = deps.timers.setTimeout(() => {
+      batch.timer = undefined;
+      queue('handover', () => handOver(peer));
+    }, FILES_LIMITS.quietMs);
+  };
+
+  // The files that came whole wait for the agent, however the transfer ended.
   const settle = async (t: Live, failure?: TransferFailure): Promise<void> => {
     const policy = readPolicy(deps.getCfg());
     const allowed = policy.files.sendFile && (await gate(t.peer, policy)) === 'allow';
@@ -108,6 +155,7 @@ export function createSendFileIntake(
     ended.delete(t);
     const kept = t.kept.splice(0);
     if (!allowed) {
+      rest(t.peer);
       deps.log.info('dropped the files of a sender who is no longer allowed', { peer: t.peer, files: kept.length });
       await discard(kept.map((file) => file.path));
       return;
@@ -115,12 +163,18 @@ export function createSendFileIntake(
     // Someone who was an owner at the offer and is not one now has an approved person's rules.
     const demoted = t.owner && !isOwner(t.peer, policy);
     const maxBytes = demoted ? smallLimit(policy.files) : t.maxBytes;
-    const dropped = demoted ? kept.filter((file) => !file.attach || file.bytes > maxBytes) : [];
-    for (const file of dropped) t.refusals.add(file.bytes > maxBytes ? 'too-large' : 'wrong-type');
+    const dropped = demoted ? ownerOnly(kept, maxBytes) : [];
+    for (const file of dropped) t.refusals.add(whyNot(file, maxBytes));
     if (failure === 'file-problem') t.refusals.add('damaged');
     for (const why of t.refusals) refuse(t.peer, why, maxBytes);
-    const media = kept.filter((file) => !dropped.includes(file)).map((file): TurnMedia => ({ ...file, via: 'send-file' }));
-    if (media.length > 0) deps.deliver({ from: t.peer, fromDisplay: t.display, text: '', media });
+    const whole = kept.filter((file) => !dropped.includes(file));
+    if (whole.length > 0) {
+      const batch = batches.get(t.peer) ?? { display: t.display, files: [] };
+      batch.display = t.display;
+      batch.files.push(...whole);
+      batches.set(t.peer, batch);
+    }
+    rest(t.peer);
     if (dropped.length === 0) return;
     deps.log.info('dropped the files that needed an owner', { peer: t.peer, files: dropped.length });
     await discard(dropped.map((file) => file.path));
@@ -286,6 +340,12 @@ export function createSendFileIntake(
       deps.refuse(from, slot);
       return;
     }
+    // The files that wait go with the files of this transfer.
+    const waiting = batches.get(from);
+    if (waiting?.timer !== undefined) {
+      deps.timers.clearTimeout(waiting.timer);
+      waiting.timer = undefined;
+    }
     const t: Live = {
       id: ev.id, peer: from, display: ev.fromDisplay, owner, anyType: owner && policy.files.anyType, maxBytes, total: ev.totalBytes, begun: 0, kept: [], refusals: new Set(), over: false,
     };
@@ -324,6 +384,11 @@ export function createSendFileIntake(
       for (const id of [...live.keys()]) end(id);
       const paths = [...ended].flatMap((t) => t.kept.splice(0).map((file) => file.path));
       ended.clear();
+      for (const batch of batches.values()) {
+        if (batch.timer !== undefined) deps.timers.clearTimeout(batch.timer);
+        paths.push(...batch.files.map((file) => file.path));
+      }
+      batches.clear();
       if (paths.length === 0) return;
       deps.log.info('removing the files that were not handed over', { files: paths.length });
       tail = tail.then(() => discard(paths));

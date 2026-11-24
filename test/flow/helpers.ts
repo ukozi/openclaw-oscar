@@ -1,6 +1,7 @@
 import { oscarPlugin, startAccount } from '../../src/channel.js';
 import { resolveAccount } from '../../src/config.js';
 import { IM_TIMING } from '../../src/inbound/im.js';
+import { FILES_LIMITS } from '../../src/inbound/media-gate.js';
 import { NOTICE_TIMING } from '../../src/notice.js';
 import { getRuntime, resetRuntimeForTests, setHost } from '../../src/runtime.js';
 import { sdk } from '../fake/openclaw.js';
@@ -11,6 +12,9 @@ import type { ServerOptions } from '../fake/kit.js';
 const ICBM = 0x04;
 const ICBM_SEND = 0x06;
 const ICBM_TYPING = 0x14;
+
+// How long a flow waits after a person's last transfer before it hands over the files.
+export const FLOW_QUIET_MS = 500;
 
 export type Flow = {
   server: FakeOscarServer; cfgRef: { current: Record<string, unknown> }; status(): Record<string, unknown>;
@@ -72,6 +76,7 @@ export async function startFlow(opts: { sec?: Record<string, unknown>; host?: Re
   sdk.reset();
   resetRuntimeForTests();
   Object.assign(IM_TIMING, { debounceMs: 30, replyCooldownMs: 0, replaySettleMs: 200 });
+  FILES_LIMITS.quietMs = FLOW_QUIET_MS;
   NOTICE_TIMING.windowMs = 3600_000;
 
   const server = await startServer(opts.server ?? {});
@@ -118,6 +123,7 @@ export async function startFlow(opts: { sec?: Record<string, unknown>; host?: Re
       await server.stop();
       setHost(undefined);
       Object.assign(IM_TIMING, { debounceMs: 2000, replyCooldownMs: 2000, replaySettleMs: 3000 });
+      FILES_LIMITS.quietMs = 2000;
       NOTICE_TIMING.windowMs = 3600_000;
     },
   };

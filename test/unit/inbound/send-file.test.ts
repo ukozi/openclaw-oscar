@@ -181,14 +181,22 @@ function setup(sec: Record<string, unknown> = {}) {
     emit('transfer', { id, peer, direction: 'in', state: 'done', index: 0, bytesDone: 0, ...over });
     await intake.idle();
   };
+  // The whole way: the offer, the files, the end and the wait after it.
   const receive = async (from: string, files: Sent[], over: Partial<FileOfferEvent> = {}): Promise<string> => {
     const total = files.reduce((sum, f) => sum + f.bytes.byteLength, 0);
     const id = await offer(from, { count: files.length, totalBytes: total, name: files[0]?.name ?? '', ...over });
     await feed(id, files);
     await transfer(id, from.toLowerCase());
+    await quiet();
     return id;
   };
-  return { session, emit, calls, sinks, fail, clock, slots, delivered, refused, strangers, opened, removed, armed, saved, warnings, infos, warned, state, intake, offer, feed, transfer, receive, sinkOf };
+  const pass = async (ms: number): Promise<void> => {
+    clock.advance(ms);
+    await flush();
+    await intake.idle();
+  };
+  const quiet = (): Promise<void> => pass(FILES_LIMITS.quietMs);
+  return { session, emit, calls, sinks, fail, clock, slots, delivered, refused, strangers, opened, removed, armed, saved, warnings, infos, warned, state, intake, offer, feed, transfer, receive, sinkOf, pass, quiet };
 }
 
 describe('Send File intake', () => {
@@ -201,6 +209,8 @@ describe('Send File intake', () => {
     expect(await s.feed(id, [{ name: 'list.txt', bytes: NOTES }])).toBe('ok');
     expect(s.delivered).toEqual([]);
     await s.transfer(id, 'alice', { state: 'done', bytesDone: NOTES.byteLength });
+    expect(s.delivered).toEqual([]);
+    await s.quiet();
     expect(s.saved()).toEqual([{ contentType: 'text/plain', name: 'list.txt', maxBytes: NOTES.byteLength, size: NOTES.byteLength }]);
     expect(joined(s.opened[0])).toEqual(NOTES);
     expect(s.removed).toEqual([]);
@@ -210,6 +220,7 @@ describe('Send File intake', () => {
         fromDisplay: 'Alice',
         text: '',
         media: [{ path: '/media/inbound/1', contentType: 'text/plain', kind: 'document', name: 'list.txt', bytes: NOTES.byteLength, via: 'send-file', attach: true }],
+        held: true,
       },
     ]);
     expect(s.refused).toEqual([]);
@@ -371,7 +382,8 @@ describe('Send File intake', () => {
     const over = await s.offer('Alice', { id: 'alice-2', name: 'over.txt', totalBytes: 25 * MB + 1 });
     expect(await s.feed(over, [{ name: 'over.txt', bytes: LONG }], 25 * MB + 1)).toBe('ok');
     await s.transfer(over, 'alice');
-    expect(s.delivered.map((d) => d.media.map((m) => [m.name, m.attach]))).toEqual([[['edge.txt', true]], [['over.txt', false]]]);
+    await s.quiet();
+    expect(s.delivered.map((d) => d.media.map((m) => [m.name, m.attach]))).toEqual([[['edge.txt', true], ['over.txt', false]]]);
   });
 
   it("hands over an owner's picture over 25 MB as saved and not attached", async () => {
@@ -379,6 +391,7 @@ describe('Send File intake', () => {
     const id = await s.offer('Alice', { name: 'scan.png', totalBytes: 30 * MB });
     expect(await s.feed(id, [{ name: 'scan.png', bytes: PNG }], 30 * MB)).toBe('ok');
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered[0]?.media.map((m) => [m.contentType, m.kind, m.bytes, m.attach])).toEqual([['image/png', 'image', 30 * MB, false]]);
   });
 
@@ -387,6 +400,7 @@ describe('Send File intake', () => {
     const id = await s.offer('Alice', { name: 'big.txt', totalBytes: 26 * MB });
     expect(await s.feed(id, [{ name: 'big.txt', bytes: LONG }], 26 * MB)).toBe('ok');
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered[0]?.media).toEqual([
       { path: '/media/inbound/1', contentType: 'text/plain', kind: 'document', name: 'big.txt', bytes: 26 * MB, via: 'send-file', attach: false },
     ]);
@@ -409,6 +423,7 @@ describe('Send File intake', () => {
     expect(await s.feed(id, [{ name: 'a.txt', bytes: NOTES }])).toBe('ok');
     expect(await s.feed(id, [{ name: 'big.txt', bytes: NOTES }], MB + 1)).toBeInstanceOf(Error);
     await s.transfer(id, 'alice', { state: 'failed', failure: 'folder-problem', index: 1 });
+    await s.quiet();
     expect(s.refused).toEqual([{ to: 'alice', why: 'too-large', maxBytes: MB }]);
     expect(s.delivered[0]?.media.map((m) => m.name)).toEqual(['a.txt']);
     expect(s.slots.active()).toBe(0);
@@ -433,6 +448,7 @@ describe('Send File intake', () => {
     expect(await s.feed(id, files)).toBe('ok');
     expect(await s.feed(id, [{ name: 'd.txt', bytes: NOTES }])).toBeInstanceOf(Error);
     await s.transfer(id, 'alice', { state: 'failed', failure: 'folder-problem', index: 3 });
+    await s.quiet();
     expect(s.refused).toEqual([{ to: 'alice', why: 'too-many' }]);
     expect(s.delivered[0]?.media).toHaveLength(3);
 
@@ -477,6 +493,7 @@ describe('Send File intake', () => {
         fromDisplay: 'Alice',
         text: '',
         media: [{ path: '/media/inbound/1', contentType: 'application/x-msdownload', kind: 'document', name: 'tool.exe', bytes: TOOL.byteLength, via: 'send-file', attach: false }],
+        held: true,
       },
     ]);
     expect(s.refused).toEqual([]);
@@ -539,6 +556,7 @@ describe('Send File intake', () => {
     expect(joined(s.opened[0])).toEqual(png);
     await writer.finish();
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered[0]?.media.map((m) => [m.contentType, m.kind, m.attach])).toEqual([['image/png', 'image', true]]);
   });
 
@@ -555,6 +573,7 @@ describe('Send File intake', () => {
     await writer.finish();
     expect(await s.feed(id, [{ name: 'b.txt', bytes: NOTES }])).toBe('ok');
     await s.transfer(id, 'alice', { index: 1 });
+    await s.quiet();
     expect(s.opened).toHaveLength(2);
     expect(joined(s.opened[0])).toEqual(LONG);
     expect(s.refused).toEqual([{ to: 'alice', why: 'wrong-type' }]);
@@ -775,6 +794,7 @@ describe('Send File intake', () => {
     await writer.write(LONG);
     await writer.abort();
     await s.transfer(id, 'alice', { state: 'failed', failure: 'file-problem', index: 1 });
+    await s.quiet();
     expect(s.refused).toEqual([{ to: 'alice', why: 'damaged' }]);
     expect(s.delivered[0]?.media.map((m) => m.name)).toEqual(['a.txt']);
     expect(s.opened.map((o) => [o.name, o.cancels, o.path])).toEqual([['a.txt', 0, '/media/inbound/1'], ['b.txt', 1, undefined]]);
@@ -795,10 +815,16 @@ describe('Send File intake', () => {
     await flush();
     expect(s.calls).toEqual([`accept ${id}`, `cancel ${id}`]);
     expect(s.slots.active()).toBe(0);
-    expect(s.clock.pending()).toBe(0);
+    expect(s.clock.pending()).toBe(1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
     expect(s.delivered[0]?.media.map((m) => m.name)).toEqual(['a.txt']);
+    expect(s.clock.pending()).toBe(0);
     expect(await s.feed(id, [{ name: 'b.txt', bytes: NOTES }])).toBeInstanceOf(Error);
     await s.transfer(id, 'alice', { state: 'cancelled', by: 'self' });
+    await s.quiet();
     expect(s.delivered).toHaveLength(1);
     expect(s.refused).toEqual([]);
   });
@@ -816,6 +842,7 @@ describe('Send File intake', () => {
     await expect(writer.write(text('too late'))).rejects.toThrow();
     await expect(writer.finish()).rejects.toThrow();
     await writer.abort();
+    await s.quiet();
     expect(s.delivered[0]?.media.map((m) => m.path)).toEqual(['/media/inbound/1']);
     expect(s.removed).toEqual([]);
   });
@@ -944,6 +971,7 @@ describe('Send File intake', () => {
     await s.feed(id, [{ name: 'big.txt', bytes: LONG }], 30 * MB);
     s.state.cfg = { channels: { oscar: { owners: ['carol'], allowFrom: ['alice'], files: { sendFile: true, anyType: true, maxMb: 40 } } } };
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered).toHaveLength(1);
     expect(s.delivered[0]?.media.map((m) => [m.name, m.path, m.attach])).toEqual([['cat.png', '/media/inbound/1', true]]);
     expect(s.removed).toEqual(['/media/inbound/2', '/media/inbound/3']);
@@ -957,6 +985,7 @@ describe('Send File intake', () => {
     s.state.cfg = { channels: { oscar: { owners: ['carol'], allowFrom: ['alice'], files: { sendFile: true, anyType: true } } } };
     s.state.removeError = new Error('EACCES');
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered[0]?.media.map((m) => m.name)).toEqual(['cat.png']);
     expect(s.warnings).toContain('a saved file was not removed');
     expect(s.slots.active()).toBe(0);
@@ -972,6 +1001,7 @@ describe('Send File intake', () => {
     s.state.writeError = new Error('disk full');
     expect(await s.feed(id, [{ name: 'c.txt', bytes: LONG }])).toBeInstanceOf(Error);
     await s.transfer(id, 'alice', { state: 'failed', failure: 'folder-problem', index: 1 });
+    await s.quiet();
     expect(s.warnings.filter((w) => w === 'a received file was not saved')).toHaveLength(2);
     expect(s.opened.map((o) => [o.name, o.cancels > 0])).toEqual([['a.txt', false], ['b.txt', true], ['c.txt', true]]);
     expect(s.delivered[0]?.media.map((m) => m.name)).toEqual(['a.txt']);
@@ -1002,6 +1032,7 @@ describe('Send File intake', () => {
     await writer.write(chunk);
     await writer.finish();
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered[0]?.media.map((m) => [m.bytes, m.attach])).toEqual([[3 * chunk.byteLength, false]]);
   });
 
@@ -1015,6 +1046,7 @@ describe('Send File intake', () => {
     chunk.fill(0);
     await writer.finish();
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(joined(s.opened[0])).toEqual(NOTES);
     expect(s.delivered[0]?.media[0]?.contentType).toBe('text/markdown');
   });
@@ -1045,6 +1077,7 @@ describe('Send File intake', () => {
     expect(s.delivered).toEqual([]);
     expect(s.slots.active()).toBe(1);
     await s.transfer(id, 'alice');
+    await s.quiet();
     expect(s.delivered).toHaveLength(1);
     expect(s.slots.active()).toBe(0);
   });
@@ -1151,6 +1184,426 @@ describe('Send File intake', () => {
     await s.transfer(id, 'alice', { state: 'cancelled', by: 'peer' });
     expect(s.delivered).toEqual([]);
     expect(s.saved()).toEqual([]);
+    expect(s.removed).toEqual([]);
+  });
+});
+
+describe("Send File intake, a person's files together", () => {
+  const one = (name: string): Sent[] => [{ name, bytes: NOTES }];
+  const names = (s: ReturnType<typeof setup>): string[][] => s.delivered.map((d) => d.media.map((m) => m.name));
+  // Accepts an offer of one file and takes the file whole. The transfer still runs.
+  const take = async (s: ReturnType<typeof setup>, from: string, id: string, name: string): Promise<string> => {
+    await s.offer(from, { id, name });
+    expect(await s.feed(id, one(name))).toBe('ok');
+    return id;
+  };
+
+  it('waits two seconds and gives the agent at most ten files a turn', () => {
+    expect(FILES_LIMITS.quietMs).toBe(2000);
+    expect(FILES_LIMITS.perTurn).toBe(10);
+  });
+
+  it('hands over the files of two transfers together, in the order they ended, two seconds after the last', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await take(s, 'Alice', 'alice-2', 'b.txt');
+    await s.transfer('alice-2', 'alice');
+    await s.pass(60_000);
+    expect(s.delivered).toEqual([]);
+    expect(s.slots.active()).toBe(1);
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(s.delivered).toEqual([
+      {
+        from: 'alice',
+        fromDisplay: 'Alice',
+        text: '',
+        media: [
+          { path: '/media/inbound/2', contentType: 'text/plain', kind: 'document', name: 'b.txt', bytes: NOTES.byteLength, via: 'send-file', attach: true },
+          { path: '/media/inbound/1', contentType: 'text/plain', kind: 'document', name: 'a.txt', bytes: NOTES.byteLength, via: 'send-file', attach: true },
+        ],
+        held: true,
+      },
+    ]);
+    expect(s.removed).toEqual([]);
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
+    await s.pass(60_000);
+    expect(s.delivered).toHaveLength(1);
+  });
+
+  it('starts the wait only when the last transfer of the person ends', async () => {
+    const s = setup();
+    for (const n of [1, 2, 3]) await take(s, 'Bob', `bob-${n}`, `${n}.txt`);
+    await s.transfer('bob-1', 'bob');
+    expect(s.clock.pending()).toBe(4);
+    await s.transfer('bob-3', 'bob');
+    expect(s.clock.pending()).toBe(2);
+    await s.quiet();
+    expect(s.delivered).toEqual([]);
+    await s.transfer('bob-2', 'bob');
+    expect(s.clock.pending()).toBe(1);
+    await s.quiet();
+    expect(names(s)).toEqual([['1.txt', '3.txt', '2.txt']]);
+  });
+
+  it('clears the wait when a new offer is accepted, and waits again from the end of that transfer', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    await s.offer('Alice', { id: 'alice-2', name: 'b.txt' });
+    expect(s.calls.at(-1)).toBe('accept alice-2');
+    expect(s.clock.pending()).toBe(2);
+    await s.pass(60_000);
+    expect(s.delivered).toEqual([]);
+    expect(await s.feed('alice-2', one('b.txt'))).toBe('ok');
+    await s.transfer('alice-2', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt', 'b.txt']]);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('holds the files when an offer is accepted just as the wait ends', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.transfer('alice-1', 'alice');
+    s.emit('fileOffer', { id: 'alice-2', from: 'alice', fromDisplay: 'Alice', count: 1, totalBytes: 100, name: 'b.txt', folder: false });
+    await s.quiet();
+    expect(s.calls.at(-1)).toBe('accept alice-2');
+    expect(s.delivered).toEqual([]);
+    await s.transfer('alice-2', 'alice', { state: 'cancelled', by: 'peer' });
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt']]);
+  });
+
+  it('does not clear the wait for an offer it declines', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 500);
+    const folder = await s.offer('Alice', { id: 'alice-2', folder: true, count: 2, name: 'docs' });
+    expect(s.calls.at(-1)).toBe(`decline ${folder}`);
+    s.state.free = 0;
+    const full = await s.offer('Alice', { id: 'alice-3' });
+    expect(s.calls.at(-1)).toBe(`decline ${full}`);
+    expect(s.refused.map((r) => r.why)).toEqual(['too-many', 'no-space']);
+    await s.pass(499);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt']]);
+  });
+
+  it('does not clear the wait for an offer declined while every slot is taken', async () => {
+    const s = setup({ allowFrom: ['bob', 'carol', 'dave', 'erin', 'frank'] });
+    await take(s, 'Frank', 'frank-1', 'a.txt');
+    await s.transfer('frank-1', 'frank');
+    for (const name of ['Bob', 'Carol', 'Dave', 'Erin']) {
+      for (let n = 1; n <= FILES_LIMITS.perPerson; n += 1) await s.offer(name, { id: `${name}-${n}` });
+    }
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    const over = await s.offer('Frank', { id: 'frank-2' });
+    expect(s.calls.at(-1)).toBe(`decline ${over}`);
+    expect(s.refused).toEqual([{ to: 'frank', why: 'busy-others' }]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt']]);
+  });
+
+  it('waits again when the accept of a new offer fails', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    s.fail.accept = new Error('not-online');
+    await s.offer('Alice', { id: 'alice-2' });
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(1);
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt']]);
+  });
+
+  it("does not hold one person's files for another person's transfer", async () => {
+    const s = setup();
+    await s.offer('Alice', { id: 'alice-1' });
+    await take(s, 'Bob', 'bob-1', 'b.txt');
+    await s.transfer('bob-1', 'bob');
+    await s.quiet();
+    expect(s.delivered.map((d) => [d.from, d.media.map((m) => m.name)])).toEqual([['bob', ['b.txt']]]);
+    expect(s.slots.active()).toBe(1);
+    await take(s, 'Bob', 'bob-2', 'c.txt');
+    await s.transfer('bob-2', 'bob');
+    expect(await s.feed('alice-1', one('a.txt'))).toBe('ok');
+    await s.transfer('alice-1', 'alice');
+    await s.quiet();
+    expect(s.delivered.map((d) => [d.from, d.fromDisplay, d.media.map((m) => m.name)])).toEqual([
+      ['bob', 'Bob', ['b.txt']],
+      ['bob', 'Bob', ['c.txt']],
+      ['alice', 'Alice', ['a.txt']],
+    ]);
+  });
+
+  it('starts the wait when the last transfer ends with no file to keep', async () => {
+    const endings: Partial<TransferEvent>[] = [
+      { state: 'cancelled', by: 'peer' },
+      { state: 'failed', failure: 'peer-closed' },
+      { state: 'failed', failure: 'file-problem' },
+    ];
+    for (const ending of endings) {
+      const s = setup();
+      await take(s, 'Alice', 'alice-1', 'a.txt');
+      await s.offer('Alice', { id: 'alice-2', name: 'tool.exe' });
+      await s.transfer('alice-1', 'alice');
+      await s.quiet();
+      expect(s.delivered).toEqual([]);
+      await s.transfer('alice-2', 'alice', ending);
+      expect(s.clock.pending()).toBe(1);
+      await s.pass(FILES_LIMITS.quietMs - 1);
+      expect(s.delivered).toEqual([]);
+      await s.pass(1);
+      expect(names(s)).toEqual([['a.txt']]);
+      expect(s.clock.pending()).toBe(0);
+    }
+  });
+
+  it('starts the wait when the last transfer brought only a file of another kind', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.offer('Alice', { id: 'alice-2', name: 'tool.exe' });
+    await s.transfer('alice-1', 'alice');
+    expect(await s.feed('alice-2', [{ name: 'tool.exe', bytes: BINARY }])).toBe('ok');
+    await s.transfer('alice-2', 'alice');
+    expect(s.refused).toEqual([{ to: 'alice', why: 'wrong-type' }]);
+    await s.quiet();
+    expect(names(s)).toEqual([['a.txt']]);
+  });
+
+  it('starts the wait when the last running transfer stalls', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.offer('Alice', { id: 'alice-2', count: 2, totalBytes: 200 });
+    expect(await s.feed('alice-2', one('b.txt'))).toBe('ok');
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.stallMs - 1);
+    expect(s.delivered).toEqual([]);
+    expect(s.calls).not.toContain('cancel alice-2');
+    await s.pass(1);
+    expect(s.calls.at(-1)).toBe('cancel alice-2');
+    expect(s.clock.pending()).toBe(1);
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt', 'b.txt']]);
+    await s.transfer('alice-2', 'alice', { state: 'cancelled', by: 'self' });
+    await s.quiet();
+    expect(s.delivered).toHaveLength(1);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('starts the wait when the last running transfer takes too long', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.offer('Alice', { id: 'alice-2', count: 2, totalBytes: 200 });
+    await s.transfer('alice-1', 'alice');
+    const step = FILES_LIMITS.stallMs - 1000;
+    const steps = Math.floor(FILES_LIMITS.transferMs / step);
+    for (let n = 0; n < steps; n += 1) {
+      s.clock.advance(step);
+      await s.transfer('alice-2', 'alice', { state: 'transferring', bytesDone: n });
+    }
+    expect(s.delivered).toEqual([]);
+    await s.pass(FILES_LIMITS.transferMs - steps * step);
+    expect(s.calls.at(-1)).toBe('cancel alice-2');
+    expect(s.delivered).toEqual([]);
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.delivered).toEqual([]);
+    await s.pass(1);
+    expect(names(s)).toEqual([['a.txt']]);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('waits once for two transfers that stall at the same time', async () => {
+    const s = setup();
+    for (const n of [1, 2]) {
+      await s.offer('Alice', { id: `alice-${n}`, count: 2, totalBytes: 200 });
+      expect(await s.feed(`alice-${n}`, one(`${n}.txt`))).toBe('ok');
+    }
+    await s.pass(FILES_LIMITS.stallMs);
+    expect(s.calls.slice(-2)).toEqual(['cancel alice-1', 'cancel alice-2']);
+    expect(s.clock.pending()).toBe(1);
+    await s.quiet();
+    expect(names(s)).toEqual([['1.txt', '2.txt']]);
+  });
+
+  it('on stop during the wait, removes the files it holds and delivers nothing', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await take(s, 'Alice', 'alice-2', 'b.txt');
+    await take(s, 'Bob', 'bob-1', 'c.txt');
+    await s.transfer('alice-1', 'alice');
+    await s.transfer('alice-2', 'alice');
+    await s.transfer('bob-1', 'bob');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    expect(s.clock.pending()).toBe(2);
+    s.intake.stop();
+    expect(s.clock.pending()).toBe(0);
+    await s.intake.idle();
+    expect(s.removed).toEqual(['/media/inbound/1', '/media/inbound/2', '/media/inbound/3']);
+    await s.pass(60_000);
+    expect(s.delivered).toEqual([]);
+  });
+
+  it('on stop, removes the files it holds for a person whose other transfer still runs', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await take(s, 'Alice', 'alice-2', 'b.txt');
+    await s.transfer('alice-1', 'alice');
+    s.intake.stop();
+    await s.intake.idle();
+    expect(s.removed).toEqual(['/media/inbound/2', '/media/inbound/1']);
+    expect(s.slots.active()).toBe(0);
+    expect(s.clock.pending()).toBe(0);
+    expect(s.delivered).toEqual([]);
+  });
+
+  it('on stop while the sender is checked at the end of the wait, removes the files once', async () => {
+    const s = setup();
+    await take(s, 'Alice', 'alice-1', 'a.txt');
+    await s.transfer('alice-1', 'alice');
+    let release = (): void => {};
+    s.state.admitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    s.clock.advance(FILES_LIMITS.quietMs);
+    await flush();
+    s.intake.stop();
+    release();
+    await s.intake.idle();
+    await flush();
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/1']);
+  });
+
+  it('removes the files of a sender who is no longer allowed when the wait ends', async () => {
+    const s = setup();
+    await take(s, 'Bob', 'bob-1', 'a.txt');
+    await take(s, 'Bob', 'bob-2', 'b.txt');
+    await s.transfer('bob-1', 'bob');
+    await s.transfer('bob-2', 'bob');
+    s.state.cfg = { channels: { oscar: { owners: ['alice'], allowFrom: [], files: { sendFile: true } } } };
+    await s.quiet();
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/1', '/media/inbound/2']);
+    expect(s.refused).toEqual([]);
+    expect(s.strangers).toEqual([]);
+    expect(s.clock.pending()).toBe(0);
+    await s.pass(60_000);
+    expect(s.removed).toHaveLength(2);
+  });
+
+  it('removes the files of a sender the host no longer admits when the wait ends', async () => {
+    const s = setup();
+    await take(s, 'Bob', 'bob-1', 'a.txt');
+    await s.transfer('bob-1', 'bob');
+    s.state.admit = false;
+    await s.quiet();
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/1']);
+    expect(s.refused).toEqual([]);
+  });
+
+  it('removes the files it holds when the last transfer ends and the sender is no longer allowed', async () => {
+    const s = setup();
+    await take(s, 'Bob', 'bob-1', 'a.txt');
+    await take(s, 'Bob', 'bob-2', 'b.txt');
+    await s.transfer('bob-1', 'bob');
+    s.state.cfg = { channels: { oscar: { owners: ['alice'], allowFrom: [], files: { sendFile: true } } } };
+    await s.transfer('bob-2', 'bob');
+    expect(s.removed).toEqual(['/media/inbound/2']);
+    await s.quiet();
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/2', '/media/inbound/1']);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('keeps the small attached files of an owner who is an approved person when the wait ends', async () => {
+    const s = setup({ files: { sendFile: true, anyType: true, maxMb: 40 } });
+    await s.offer('Alice', { id: 'alice-1', count: 2, totalBytes: 200 });
+    await s.feed('alice-1', [{ name: 'cat.png', bytes: PNG }, { name: 'site.zip', bytes: TOOL }]);
+    await s.offer('Alice', { id: 'alice-2', count: 2, totalBytes: 31 * MB });
+    await s.feed('alice-2', [{ name: 'big.txt', bytes: LONG }], 30 * MB);
+    await s.feed('alice-2', one('notes.md'));
+    await s.transfer('alice-1', 'alice');
+    await s.transfer('alice-2', 'alice');
+    expect(s.refused).toEqual([]);
+    expect(s.removed).toEqual([]);
+    s.state.cfg = { channels: { oscar: { owners: ['carol'], allowFrom: ['alice'], files: { sendFile: true, anyType: true, maxMb: 40 } } } };
+    await s.quiet();
+    expect(s.delivered).toHaveLength(1);
+    expect(s.delivered[0]?.media.map((m) => [m.name, m.path, m.attach])).toEqual([['cat.png', '/media/inbound/1', true], ['notes.md', '/media/inbound/4', true]]);
+    expect(s.removed).toEqual(['/media/inbound/2', '/media/inbound/3']);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'wrong-type' }, { to: 'alice', why: 'too-large', maxBytes: 25 * MB }]);
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  it('delivers nothing when every file it holds needed an owner', async () => {
+    const s = setup({ files: { sendFile: true, anyType: true } });
+    await s.offer('Alice', { id: 'alice-1', name: 'tool.exe' });
+    await s.feed('alice-1', [{ name: 'tool.exe', bytes: TOOL }]);
+    await s.transfer('alice-1', 'alice');
+    s.state.cfg = { channels: { oscar: { owners: ['carol'], allowFrom: ['alice'], files: { sendFile: true, anyType: true } } } };
+    await s.quiet();
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/1']);
+    expect(s.refused).toEqual([{ to: 'alice', why: 'wrong-type' }]);
+  });
+
+  it('removes the files it holds when the setting is switched off during the wait', async () => {
+    const s = setup({ files: { sendFile: true, anyType: true } });
+    await s.offer('Alice', { id: 'alice-1', count: 2, totalBytes: 200 });
+    await s.feed('alice-1', [{ name: 'cat.png', bytes: PNG }, { name: 'tool.exe', bytes: TOOL }]);
+    await s.transfer('alice-1', 'alice');
+    await s.pass(FILES_LIMITS.quietMs - 1);
+    s.state.cfg = { channels: { oscar: { owners: ['alice'], files: { sendFile: false, anyType: true } } } };
+    await s.pass(1);
+    expect(s.delivered).toEqual([]);
+    expect(s.removed).toEqual(['/media/inbound/1', '/media/inbound/2']);
+    expect(s.refused).toEqual([]);
+  });
+
+  it('hands over twelve files of four offers in one delivery', async () => {
+    const s = setup();
+    const sent: string[] = [];
+    for (let n = 1; n <= FILES_LIMITS.perPerson; n += 1) {
+      const files = ['a', 'b', 'c'].map((letter) => ({ name: `${letter}${n}.txt`, bytes: NOTES }));
+      sent.push(...files.map((file) => file.name));
+      await s.offer('Bob', { id: `bob-${n}`, count: 3, totalBytes: 300 });
+      expect(await s.feed(`bob-${n}`, files)).toBe('ok');
+    }
+    for (let n = 1; n <= FILES_LIMITS.perPerson; n += 1) await s.transfer(`bob-${n}`, 'bob');
+    await s.quiet();
+    expect(names(s)).toEqual([sent]);
+    expect(sent).toHaveLength(12);
+    expect(s.delivered[0]?.held).toBe(true);
+  });
+
+  it('hands over each file once, and starts a new wait for the files that come after', async () => {
+    const s = setup();
+    await s.receive('Alice', one('a.txt'), { id: 'alice-1' });
+    await s.receive('Alice', one('b.txt'), { id: 'alice-2' });
+    await s.pass(60_000);
+    expect(names(s)).toEqual([['a.txt'], ['b.txt']]);
+    expect(s.delivered.map((d) => d.media.map((m) => m.path))).toEqual([['/media/inbound/1'], ['/media/inbound/2']]);
+    expect(s.removed).toEqual([]);
+    s.intake.stop();
+    await s.intake.idle();
     expect(s.removed).toEqual([]);
   });
 });
