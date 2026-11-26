@@ -5,6 +5,7 @@ import { liveEnv } from './support/env.js';
 import { RawPeer } from './support/raw-peer.js';
 import { startSession, type Captured } from './support/session.js';
 import { startStack, type Stack } from './support/stack.js';
+import { imCookieOf } from './support/tap.js';
 import { holds, sleep, until } from './support/wait.js';
 
 const env = liveEnv();
@@ -59,23 +60,29 @@ describe.skipIf(env.mode !== 'local')('staying up', () => {
     await until(() => got.length === 12, { timeoutMs: 10_000, what: 'all twelve lines at alice' });
   }, 60_000);
 
-  it('treats a missing receipt as a rate drop: goes quiet, retries once with the same cookie, delivers once', async () => {
+  it('treats a missing receipt as a drop: waits out the receipt, retries once with a new cookie, delivers once', async () => {
     const { bot, got } = await setUp(false);
     const rates: RateEvent[] = [];
     bot.session.on('rate', (e) => rates.push(e));
     const before = stack?.tap?.framesToServer().length ?? 0;
     stack?.tap?.dropNext((f) => f.family === 0x04 && f.subtype === 0x06);
 
+    const started = Date.now();
     const receipt = await bot.session.sendIm('alice', toWireHtml('only once please'));
+    // the client waits 15 s for a receipt
+    expect(Date.now() - started).toBeGreaterThanOrEqual(15_000);
     expect(receipt.storedOffline).toBe(false);
     await sleep(3000);
     expect(got).toEqual(['only once please']);
 
     const sends = (stack?.tap?.framesToServer() ?? []).slice(before).filter((f) => f.family === 0x04 && f.subtype === 0x06);
     expect(sends).toHaveLength(2);
-    // SNAC header is 10 bytes; the ICBM cookie is the next 8
-    expect(sends[1]?.payload.subarray(10, 18).equals(sends[0]?.payload.subarray(10, 18) ?? Buffer.alloc(0))).toBe(true);
-    expect(rates.some((e) => e.scope === 'bos' && e.status === 'limited')).toBe(true);
+    const [first, second] = sends.map(imCookieOf);
+    expect(second).not.toBe(first);
+    expect(receipt.id).toBe(second);
+    // the server never saw the dropped copy, so it reports no limit
+    expect(rates).toEqual([]);
+    expect(bot.session.getState().phase).toBe('online');
   }, 180_000);
 
   it('does not fight a second sign-on for its screen name', async () => {
