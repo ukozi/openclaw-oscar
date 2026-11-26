@@ -130,7 +130,7 @@ describe.skipIf(!liveEnabled)('against a real server', () => {
     const invited = nextEvent(botone, 'invite');
     alice.invite(chatId, 'botone', 'come in');
     const invite = await invited;
-    expect(invite).toMatchObject({ from: 'alice', room: { exchange: 4, name: 'inviteroom' }, roomCookie: '4-0-inviteroom', text: 'come in' });
+    expect(invite).toMatchObject({ from: 'alice', room: { exchange: 4, name: 'inviteroom' }, roomCookie: 'alice:0000000000000000', text: 'come in' });
     const ready = nextEvent(botone, 'roomReady', (e) => e.room.name === 'inviteroom');
     await botone.joinInvited(invite);
     expect((await ready).occupants.sort()).toEqual(['alice', 'botone']);
