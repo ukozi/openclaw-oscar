@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { roomPeer } from '../fake/kit.js';
 import { chainConfig, ROOM } from '../unit/chain/fixtures.js';
-import { RK, TAKEOVER_MS, Team } from './chain-harness.js';
+import { RK, TAKEOVER_MS, Team, gate } from './chain-harness.js';
 
 let team: Team | undefined;
 afterEach(async () => {
@@ -115,5 +116,37 @@ describe('chain wake flows', () => {
     expect(t.alice.roomLines(ROOM).some((l) => l.text.includes('#oc'))).toBe(false);
     expect(t.bob.roomLines(ROOM).some((l) => l.text.includes('#oc'))).toBe(false);
     expect(t.bot('botone').rooms.get(RK)?.lastBotLine?.from).toBe('botone');
+  }, 30_000);
+  it("a second approved person waits for the first run and gets only her own room tools", async () => {
+    const t = await Team.start({
+      instances: [['botone']],
+      policyFor: (_name, base) => ({
+        ...base,
+        allowFrom: [...base.allowFrom, 'carol'],
+        rooms: { testroom: { toolsBySender: { 'id:carol': { deny: ['web_fetch'] } }, profile: { mode: 'team' as const } } },
+      }),
+    });
+    team = t;
+    const carol = roomPeer(t.server, 'carol');
+    carol.joinRoom(ROOM);
+    await t.until(() => t.bot('botone').rooms.get(RK)?.occupants.has('carol'), 'carol to join');
+    t.settle();
+    const working = gate();
+    t.bot('botone').agent = async (api) => {
+      await working.wait;
+      await api.reply('ok');
+    };
+    t.bob.say(ROOM, 'botone: draft it', { cookie: 1101n });
+    await t.until(() => t.bot('botone').runs.length === 1, "bob's run");
+    carol.say(ROOM, 'botone: fetch the page', { cookie: 1102n });
+    await t.until(() => t.bot('botone').heard.includes('botone: fetch the page'), "carol's line");
+    expect(t.bot('botone').steered).toEqual([]);
+    working.open();
+    await t.until(() => t.bot('botone').runs.length === 2, "carol's own run");
+    const [first, second] = t.bot('botone').runs;
+    expect(first?.turn.sender).toBe('bob');
+    expect(first?.toolPolicy?.deny).not.toContain('web_fetch');
+    expect(second?.turn.sender).toBe('carol');
+    expect(second?.toolPolicy?.deny).toContain('web_fetch');
   }, 30_000);
 });

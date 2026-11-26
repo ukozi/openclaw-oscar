@@ -465,7 +465,7 @@ export class ChainController {
       botLoopProtection: botLoopFacts(this.deps.accountId, roomKey, h.to, self, now),
     };
     const rec: TurnRecord = {
-      origin: 'bot', originator: h.originator, holdClass: `bot:${h.to}:${roleOf(h.originator, policy)}`, hop: h.hop - 1, failed: false,
+      origin: 'bot', originator: h.originator, holdClass: `bot:${h.to}:${h.originator}`, hop: h.hop - 1, failed: false,
     };
     this.dispatchOrHold({ turn, key: `${h.to}:${h.id}:review`, rec });
   }
@@ -500,7 +500,8 @@ export class ChainController {
     const room = this.deps.room(roomKey);
     const facts = room && promptVariant(w.why, policy) === 'chair' ? this.routingFacts(policy, room) : null;
     if (facts) turn.untrusted = [facts];
-    const holdClass = w.origin === 'bot' ? `bot:${ev.from}:${roleOf(originator, policy)}` : w.origin;
+    // Per person: core steers a same-class line into the active run, which keeps its own tools.
+    const holdClass = w.origin === 'bot' ? `bot:${ev.from}:${originator}` : `${w.origin}:${originator}`;
     const rec: TurnRecord = { origin: w.origin, originator, holdClass, hop, failed: false };
     if (delegated) rec.delegated = delegated;
     return { turn, key: w.key, rec, ev };

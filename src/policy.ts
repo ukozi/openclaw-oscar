@@ -145,3 +145,9 @@ export function handoffToolPolicy(origin: TurnOrigin, policy: RootPolicy, roomNa
   if (!origin.delegator) return forOriginator;
   return intersectToolPolicy(senderToolPolicy(origin.delegator, policy, roomName), forOriginator);
 }
+
+// A stored turn origin never widens the tools of the sender whose run it is.
+export function turnToolPolicy(origin: TurnOrigin, sender: string, policy: RootPolicy, roomName: string | null): ToolPolicy | undefined {
+  const forTurn = handoffToolPolicy(origin, policy, roomName);
+  return sender ? intersectToolPolicy(forTurn, senderToolPolicy(sender, policy, roomName)) : forTurn;
+}

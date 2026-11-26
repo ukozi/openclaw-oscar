@@ -7,7 +7,7 @@ import { normalizeName } from '../../src/names.js';
 import { createOscarSession } from '../../src/oscar/index.js';
 import type { OscarSession } from '../../src/oscar/index.js';
 import { toAsciiEntities, toWireHtml } from 'open-oscar-client-kit/wire';
-import { handoffToolPolicy } from '../../src/policy.js';
+import { turnToolPolicy } from '../../src/policy.js';
 import type { ToolPolicy } from '../../src/policy.js';
 import type { RoomState } from '../../src/runtime.js';
 import type { FakeOscarServer } from 'open-oscar-client-kit/testing';
@@ -181,7 +181,7 @@ export class Bot {
       return;
     }
     const origin = controller.turnOrigin(RK) ?? { originator: turn.originator };
-    this.runs.push({ turn, toolPolicy: handoffToolPolicy(origin, this.policy(), ROOM.name) });
+    this.runs.push({ turn, toolPolicy: turnToolPolicy(origin, turn.sender, this.policy(), ROOM.name) });
     instance.tracker.start(sessionKey, name, turn.origin);
     const out = (kind: 'final' | 'send') => async (text: string) => {
       const filtered = await controller.filterOutbound({ accountId: name, target: { kind: 'room', room: ROOM }, kind }, text);

@@ -334,6 +334,44 @@ describe('holds', () => {
     expect(k.c.turnOrigin(RK)).toEqual({ originator: 'alice' });
   });
 
+  it('two approved people never share a run', async () => {
+    const k = kit('botone');
+    k.state.policy = policyFixture({ allowFrom: ['alice', 'bob', 'carol'] });
+    k.c.onRoomMessage(line('bob', 'botone: draft it'));
+    k.c.onRoomMessage(line('carol', 'botone: fetch the page', { cookie: 78n }));
+    expect(k.sink.wake).toHaveBeenCalledTimes(1);
+    expect(k.c.turnOrigin(RK)).toEqual({ originator: 'bob' });
+    k.wakes[0]?.resolve();
+    await flush();
+    expect(k.sink.wake).toHaveBeenCalledTimes(2);
+    expect(k.wakes[1]?.turn).toMatchObject({ sender: 'carol', origin: 'approved' });
+    expect(k.c.turnOrigin(RK)).toEqual({ originator: 'carol' });
+  });
+
+  it('two owners never share a run', async () => {
+    const k = kit('botone');
+    k.state.policy = policyFixture({ owners: ['alice', 'dave'], allowFrom: ['alice', 'bob', 'dave'] });
+    k.c.onRoomMessage(line('alice', 'botone: deploy it'));
+    k.c.onRoomMessage(line('dave', 'botone: and the docs', { cookie: 78n }));
+    expect(k.sink.wake).toHaveBeenCalledTimes(1);
+    k.wakes[0]?.resolve();
+    await flush();
+    expect(k.sink.wake).toHaveBeenCalledTimes(2);
+    expect(k.c.turnOrigin(RK)).toEqual({ originator: 'dave' });
+  });
+
+  it('hand-offs for two approved people do not steer into each other', async () => {
+    const k = kit('bottwo');
+    k.state.policy = policyFixture({ allowFrom: ['alice', 'bob', 'carol'] });
+    k.c.onRoomMessage(line('botone', 'bottwo: tighten the intro [d:1-k7f3 h:1 o:bob]'));
+    k.c.onRoomMessage(line('botone', 'bottwo: summarise it [d:1-aaaa h:1 o:carol]', { cookie: 78n }));
+    expect(k.sink.wake).toHaveBeenCalledTimes(1);
+    k.wakes[0]?.resolve();
+    await flush();
+    expect(k.sink.wake).toHaveBeenCalledTimes(2);
+    expect(k.c.turnOrigin(RK)).toEqual({ originator: 'carol', delegator: 'botone' });
+  });
+
   it('hand-offs with different originators do not steer into each other', async () => {
     const k = kit('bottwo');
     k.c.onRoomMessage(line('botone', HANDOFF));

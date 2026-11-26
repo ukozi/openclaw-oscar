@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handoffToolPolicy, intersectToolPolicy, senderToolPolicy } from '../../../src/policy.js';
+import { handoffToolPolicy, intersectToolPolicy, senderToolPolicy, turnToolPolicy } from '../../../src/policy.js';
 import { policyFixture } from './fixtures.js';
 
 const DENY = ['group:runtime', 'group:fs', 'group:automation', 'group:nodes', 'sessions_spawn'];
@@ -48,5 +48,32 @@ describe('handoffToolPolicy', () => {
     const viaBot = senderToolPolicy('botone', narrowed, 'testroom');
     expect(viaBot).toEqual({ deny: ['exec'] });
     expect(handoffToolPolicy({ originator: 'alice', delegator: 'botone' }, narrowed, 'testroom')).toEqual(viaBot);
+  });
+});
+
+describe('turnToolPolicy', () => {
+  const policy = policyFixture({
+    allowFrom: ['alice', 'bob', 'carol'],
+    rooms: { testroom: { toolsBySender: { 'id:carol': { deny: ['web_fetch'] }, 'id:bob': { alsoAllow: ['browser'] } }, profile: { mode: 'team' as const } } },
+  });
+
+  it("a stored origin for one person does not widen another sender's tools", () => {
+    const run = turnToolPolicy({ originator: 'bob' }, 'carol', policy, 'testroom');
+    expect(run?.deny).toEqual([...DENY, 'web_fetch']);
+    expect(run?.alsoAllow).toBeUndefined();
+  });
+
+  it("a stored owner origin does not lift an approved sender's limits", () => {
+    expect(turnToolPolicy({ originator: 'alice' }, 'carol', policy, 'testroom')).toEqual(senderToolPolicy('carol', policy, 'testroom'));
+  });
+
+  it('the same sender, or a hand-off from its delegator, is unchanged', () => {
+    expect(turnToolPolicy({ originator: 'bob' }, 'bob', policy, 'testroom')).toEqual(handoffToolPolicy({ originator: 'bob' }, policy, 'testroom'));
+    const handoff = { originator: 'bob', delegator: 'botone' };
+    expect(turnToolPolicy(handoff, 'botone', policy, 'testroom')).toEqual(handoffToolPolicy(handoff, policy, 'testroom'));
+  });
+
+  it('no sender id leaves the stored origin alone', () => {
+    expect(turnToolPolicy({ originator: 'carol' }, '', policy, 'testroom')).toEqual(senderToolPolicy('carol', policy, 'testroom'));
   });
 });

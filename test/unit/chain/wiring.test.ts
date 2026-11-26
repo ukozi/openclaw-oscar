@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAM_FACT_NOTE } from '../../../src/chain/prompts.js';
 import type { RoomTurn } from '../../../src/chain/types.js';
+import type { RootPolicy } from '../../../src/config.js';
 import type { RoomBrain } from '../../../src/inbound/room.js';
 import { encodePeerId } from '../../../src/names.js';
 import type { ImEvent, OscarEvents, OscarSession } from '../../../src/oscar/index.js';
@@ -18,6 +19,7 @@ const seams = vi.hoisted(() => ({
   wake: vi.fn(async (_turn: RoomTurn) => {}),
   sendRoomLine: vi.fn(async () => ({ id: 'r', storedOffline: false })),
   star: false,
+  policy: undefined as RootPolicy | undefined,
 }));
 
 vi.mock('../../../src/inbound/room.js', () => ({
@@ -42,7 +44,7 @@ vi.mock('../../../src/presence/away.js', () => ({
 vi.mock('../../../src/awareness.js', () => ({ registerAwarenessSource: (fn: never) => { seams.awareness.push(fn); } }));
 vi.mock('../../../src/config.js', async (original) => ({
   ...(await original<typeof import('../../../src/config.js')>()),
-  readPolicy: () => policyFixture(),
+  readPolicy: () => seams.policy ?? policyFixture(),
   resolveAccount: () => ({ roomTextChunkLimit: 900, screenName: 'bottwo' }),
   listAccountIds: () => ['bottwo'],
 }));
@@ -87,6 +89,7 @@ afterEach(() => {
   vi.useRealTimers();
   clearRuntime('bottwo');
   seams.star = false;
+  seams.policy = undefined;
 });
 
 describe('installChain', () => {
@@ -194,6 +197,25 @@ describe('group hooks', () => {
 
     expect(chainToolPolicy({ cfg: {}, groupId: encodePeerId({ kind: 'im', bot: 'bottwo', peer: 'alice' }), accountId: 'bottwo' })).toEqual({ handled: false });
     expect(chainToolPolicy({ cfg: {}, groupId: null, accountId: 'bottwo' })).toEqual({ handled: false });
+  });
+
+  it("never gives a sender more than that sender's own room entry allows", () => {
+    seams.policy = policyFixture({
+      allowFrom: ['alice', 'bob', 'carol'],
+      rooms: { testroom: { toolsBySender: { 'id:carol': { deny: ['web_fetch'] } }, profile: { mode: 'team' as const } } },
+    });
+    const s = fakeSession();
+    const rt = runtime(s.session);
+    setRuntime(rt);
+    installChain({ rt, getCfg: () => ({}), tracker: new FakeRunTracker(), log });
+    const groupId = encodePeerId({ kind: 'room', bot: 'bottwo', room: ROOM });
+    seams.wake.mockImplementationOnce(() => new Promise<void>(() => {}));
+    seams.brain?.onRoomMessage({ room: ROOM, from: 'bob', fromDisplay: 'bob', text: 'bottwo: draft it', cookie: 7n, whisper: false, serverGenerated: false });
+    const forBob = chainToolPolicy({ cfg: {}, groupId, accountId: 'bottwo', senderId: 'bob' });
+    expect(forBob.handled && forBob.policy?.deny).not.toContain('web_fetch');
+    const forCarol = chainToolPolicy({ cfg: {}, groupId, accountId: 'bottwo', senderId: 'carol' });
+    expect(forCarol.handled && forCarol.policy?.deny).toContain('web_fetch');
+    expect(forCarol.handled && forCarol.policy?.deny).toContain('group:runtime');
   });
 
 });
