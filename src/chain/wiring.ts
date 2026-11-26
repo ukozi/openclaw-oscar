@@ -7,7 +7,7 @@ import { decodePeerId, normalizeName } from '../names.js';
 import { toWireHtml } from '../oscar/index.js';
 import type { Logger } from '../oscar/types.js';
 import { sendRoomLine, setOutboundTextFilter } from '../outbound.js';
-import { handoffToolPolicy, roleOf } from '../policy.js';
+import { handoffToolPolicy, roleOf, turnToolPolicy } from '../policy.js';
 import type { ToolPolicy } from '../policy.js';
 import { rosterPresence } from '../presence/away.js';
 import { getRuntime, liveConfig, runtimeForSessionKey } from '../runtime.js';
@@ -96,8 +96,8 @@ export function chainToolPolicy(params: GroupHookParams): { handled: true; polic
   const cfg = liveConfig(params.cfg);
   const policy = readPolicy(cfg);
   const origin = runtimeForBot(cfg, params.accountId, peer.bot)?.chain?.turnOrigin(roomKeyOf(peer.room));
-  if (origin) return { handled: true, policy: handoffToolPolicy(origin, policy, peer.room.name) };
   const sender = params.senderId ? normalizeName(params.senderId) : '';
+  if (origin) return { handled: true, policy: turnToolPolicy(origin, sender, policy, peer.room.name) };
   if (roleOf(sender, policy) !== 'bot') return { handled: false };
   return { handled: true, policy: handoffToolPolicy({ originator: '', delegator: sender }, policy, peer.room.name) };
 }

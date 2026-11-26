@@ -94,7 +94,7 @@ Owners command the bot. Their lines in the home room wake it without naming it, 
 
 An approved person can start agent turns. The plugin blocks shell and file tools for them by default. An owner is someone you would give a shell on this host, so keep that list short. The bot does not start until `owners` names at least one person, because OpenClaw would otherwise treat every approved person as an owner. If `commands.ownerAllowFrom` lists people but leaves out an owner, OpenClaw does not count that owner over IM and some tools refuse them. The first bot to sign on IMs each such owner once, and the reply `fix owners` adds them. The plugin changes the host config only on that reply.
 
-In a team, subordinate bots trust every bot above them, across hosts. Put the senior bots on the best-protected gateway. Work handed down for an approved person keeps that person's tool limits.
+In a team, subordinate bots trust every bot above them, across hosts. Put the senior bots on the best-protected gateway. Work handed down for an approved person keeps that person's tool limits. In a room, a line from one person never joins a run another person started. It waits for that run to end and gets a run of its own, with its sender's own tool limits.
 
 ## What to know before you run it
 
