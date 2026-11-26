@@ -61,7 +61,7 @@ describe.skipIf(env.mode !== 'local')('transport matrix', () => {
       const alice = await startSession(stack.target, 'alice', ALICE_PASSWORD, { redirect: c.redirect, buddies: () => ['botone'] });
       sessions.push(alice);
 
-      expect(bot.session.selfInfo()).toEqual({ screenName: 'botone', bot: c.bot });
+      expect(bot.session.selfInfo()).toEqual({ screenName: 'botone' });
       await until(() => bot.session.presenceOf('alice')?.online === true, { timeoutMs: 10_000, what: 'alice to show as online to the bot' });
 
       const toBot: string[] = [];

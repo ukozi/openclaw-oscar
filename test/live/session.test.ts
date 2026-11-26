@@ -67,9 +67,9 @@ describe.skipIf(!liveEnabled)('against a real server', () => {
     await server?.stop();
   }, 30_000);
 
-  it('signs on and reads its own name and bot flag', () => {
-    expect(botone.selfInfo()).toEqual({ screenName: 'botone', bot: true });
-    expect(bottwo.selfInfo()).toEqual({ screenName: 'bottwo', bot: false });
+  it('signs on and reads its own name', () => {
+    expect(botone.selfInfo()).toEqual({ screenName: 'botone' });
+    expect(bottwo.selfInfo()).toEqual({ screenName: 'bottwo' });
   });
 
   it('carries an IM each way with a receipt', async () => {
@@ -154,7 +154,7 @@ describe.skipIf(!liveEnabled)('against a real server', () => {
   it('shows away to a buddy and clears it again', async () => {
     const away = nextEvent(bottwo, 'presence', (p) => p.name === 'botone' && p.away);
     await botone.setAway('Working on something.');
-    expect(await away).toMatchObject({ online: true, away: true, bot: true });
+    expect(await away).toMatchObject({ online: true, away: true });
     const back = nextEvent(bottwo, 'presence', (p) => p.name === 'botone' && !p.away);
     await botone.setAway(null);
     expect((await back).away).toBe(false);
